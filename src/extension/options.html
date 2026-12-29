@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mozkey 設定</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <h1>Mozkey 設定</h1>
+    <p>この拡張は非公式です。変換は端末内の WebAssembly で行い、サーバーには送りません。</p>
+    <form id="settings">
+      <label><input id="liveConversion" type="checkbox" /> ライブ変換</label>
+      <label>待機時間 (ms) <input id="liveDelayMs" type="number" min="0" max="3000" /></label>
+      <label>最小文字数 <input id="liveMinChars" type="number" min="1" max="20" /></label>
+      <label><input id="punctuationCommit" type="checkbox" /> 句読点の単打確定</label>
+      <label>単打確定の文字 <input id="punctuationChars" type="text" /></label>
+      <label><input id="vertical" type="checkbox" /> 候補を縦に表示</label>
+      <label>ページ内候補数 <input id="pageSize" type="number" min="1" max="9" /></label>
+      <button type="submit">保存</button>
+    </form>
+    <h2>ユーザー辞書</h2>
+    <form id="dictionary-form">
+      <label>読み <input id="reading" type="text" required /></label>
+      <label>単語 <input id="word" type="text" required /></label>
+      <button type="submit">追加</button>
+    </form>
+    <ul id="dictionary"></ul>
+    <p id="status"></p>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+body {
+  font-family: sans-serif;
+  margin: 24px;
+  max-width: 40rem;
+  line-height: 1.5;
+}
+label {
+  display: block;
+  margin: 8px 0;
+}
+button {
+  margin-top: 8px;
+}
+li {
+  margin: 4px 0;
+}

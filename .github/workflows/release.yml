@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build zip
+          curl -fsSL -o /tmp/bazelisk https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+          chmod +x /tmp/bazelisk
+          sudo mv /tmp/bazelisk /usr/local/bin/bazel
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install 7.0.5
+          "$HOME/emsdk/emsdk" activate 7.0.5
+      - name: Build extension zip
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          bash wasm/scripts/build.sh
+          npm install
+          npm run build
+          npm test
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+          (cd dist && zip -r "../mozkey-chromeos-${GITHUB_REF_NAME}.zip" .)
+      - name: Attach zip to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mozkey-chromeos-${{ github.ref_name }}.zip

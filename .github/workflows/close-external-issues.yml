@@ -1,0 +1,22 @@
+name: Close external issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  close:
+    if: github.event.issue.user.login != 'kabukawa'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment, close, and lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          gh issue comment "$ISSUE_URL" --body "このリポジトリでは、作成者以外からの Issue を受け付けていません。報告ありがとうございます。内容は確認できないため、この Issue を閉じます。"
+          gh issue close "$ISSUE_URL"
+          gh issue lock "$ISSUE_URL"
