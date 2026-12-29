@@ -1,0 +1,16 @@
+{
+  "name": "mozkey-chromeos",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-extension.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:wasm": "node --experimental-strip-types --test tests/wasm-engine.test.ts",
+    "verify:extension": "node scripts/verify-extension.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

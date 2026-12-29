@@ -1,0 +1,119 @@
+import { defaultSettings, parseSettings, type ImeSettings } from "../session/settings.ts";
+import type { UserDictionaryEntry } from "../engine/types.ts";
+
+const status = document.querySelector("#status");
+
+async function load(): Promise<void> {
+  const stored = await chrome.storage.local.get(["settings", "userDictionary"]);
+  const settings = stored.settings ? parseSettings(stored.settings) : defaultSettings;
+  setChecked("liveConversion", settings.liveConversion);
+  setValue("liveDelayMs", String(settings.liveDelayMs));
+  setValue("liveMinChars", String(settings.liveMinChars));
+  setChecked("punctuationCommit", settings.punctuationCommit);
+  setValue("punctuationChars", settings.punctuationChars);
+  setChecked("vertical", settings.candidateWindow.vertical);
+  setValue("pageSize", String(settings.candidateWindow.pageSize));
+  renderDictionary(parseDictionary(stored.userDictionary));
+}
+
+document.querySelector("#settings")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const settings: ImeSettings = parseSettings({
+    liveConversion: isChecked("liveConversion"),
+    liveDelayMs: Number(valueOf("liveDelayMs")),
+    liveMinChars: Number(valueOf("liveMinChars")),
+    punctuationCommit: isChecked("punctuationCommit"),
+    punctuationChars: valueOf("punctuationChars"),
+    candidateWindow: {
+      vertical: isChecked("vertical"),
+      pageSize: Number(valueOf("pageSize")),
+      cursorVisible: true,
+    },
+  });
+  void chrome.storage.local.set({ settings }).then(() => {
+    setStatus("設定を保存しました");
+  });
+});
+
+document.querySelector("#dictionary-form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const reading = valueOf("reading").trim();
+  const word = valueOf("word").trim();
+  if (!reading || !word) {
+    return;
+  }
+  void chrome.storage.local.get("userDictionary").then((stored) => {
+    const entries = parseDictionary(stored.userDictionary);
+    entries.push({ reading, word });
+    return chrome.storage.local.set({ userDictionary: entries });
+  }).then(() => load());
+});
+
+function renderDictionary(entries: readonly UserDictionaryEntry[]): void {
+  const list = document.querySelector("#dictionary");
+  if (!list) {
+    return;
+  }
+  list.replaceChildren();
+  entries.forEach((entry, index) => {
+    const item = document.createElement("li");
+    item.textContent = `${entry.reading} → ${entry.word} `;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "削除";
+    button.addEventListener("click", () => {
+      const next = entries.filter((_, current) => current !== index);
+      void chrome.storage.local.set({ userDictionary: next }).then(() => load());
+    });
+    item.append(button);
+    list.append(item);
+  });
+}
+
+function parseDictionary(value: unknown): UserDictionaryEntry[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.flatMap((item) => {
+    if (typeof item !== "object" || item === null) {
+      return [];
+    }
+    const record = item as { reading?: unknown; word?: unknown };
+    if (typeof record.reading === "string" && typeof record.word === "string") {
+      return [{ reading: record.reading, word: record.word }];
+    }
+    return [];
+  });
+}
+
+function setChecked(id: string, value: boolean): void {
+  const input = document.querySelector(`#${id}`);
+  if (input instanceof HTMLInputElement) {
+    input.checked = value;
+  }
+}
+
+function isChecked(id: string): boolean {
+  const input = document.querySelector(`#${id}`);
+  return input instanceof HTMLInputElement && input.checked;
+}
+
+function setValue(id: string, value: string): void {
+  const input = document.querySelector(`#${id}`);
+  if (input instanceof HTMLInputElement) {
+    input.value = value;
+  }
+}
+
+function valueOf(id: string): string {
+  const input = document.querySelector(`#${id}`);
+  return input instanceof HTMLInputElement ? input.value : "";
+}
+
+function setStatus(text: string): void {
+  if (status) {
+    status.textContent = text;
+  }
+}
+
+void load();

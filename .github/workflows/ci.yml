@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          curl -fsSL -o /tmp/bazelisk https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+          chmod +x /tmp/bazelisk
+          sudo mv /tmp/bazelisk /usr/local/bin/bazel
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install 7.0.5
+          "$HOME/emsdk/emsdk" activate 7.0.5
+          echo "EMSDK_HOME=$HOME/emsdk" >> "$GITHUB_ENV"
+      - name: Cache Bazel
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-mozkey-${{ hashFiles('wasm/scripts/build.sh') }}
+      - name: Build WASM
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          bash wasm/scripts/build.sh
+      - name: Build and test
+        run: |
+          npm install
+          npm run build
+          npm test
+          CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-extension.mjs
