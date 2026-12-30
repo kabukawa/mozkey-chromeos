@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, cpSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ const port = 9223;
 const profile = mkdtempSync(join(tmpdir(), "mozkey-offscreen-"));
 const unpacked = mkdtempSync(join(tmpdir(), "mozkey-unpacked-"));
 cpSync(dist, unpacked, { recursive: true });
+assertTwoEngines(dist);
 
 const child = spawn(
   chrome,
@@ -42,10 +43,12 @@ try {
   cpSync(previous, unpacked, { recursive: true });
   const previousLoad = await send(browser, "Extensions.loadUnpacked", { path: unpacked });
   await delay(1200);
+  const saved = await seedPreviousState(previousLoad.id);
   rmSync(unpacked, { recursive: true, force: true });
   cpSync(dist, unpacked, { recursive: true });
   const reloaded = await loadAndCheck(browser, unpacked, "previous release overwrite", previousLoad.id);
   report("upgrade", reloaded);
+  await assertStoredState(reloaded.id, saved);
 
   const restarted = await restartWorker(browser, reloaded.id);
   report("restart", restarted);
@@ -53,12 +56,97 @@ try {
   const concurrent = await concurrentStart(browser, reloaded.id);
   report("concurrent", concurrent);
 
+  const shortcut = await assignShortcut(browser, reloaded.id);
+  report("shortcut", shortcut);
+
   browser.close();
 } finally {
   child.kill("SIGTERM");
   await delay(400);
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   rmSync(unpacked, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+function assertTwoEngines(rootDir) {
+  const manifest = JSON.parse(readFileSync(join(rootDir, "manifest.json"), "utf8"));
+  const components = manifest.input_components ?? [];
+  const ids = components.map((component) => component.id);
+  if (ids.join(",") !== "mozkey_hiragana,mozkey_direct") {
+    throw new Error(`expected two Mozkey engines, got ${JSON.stringify(ids)}`);
+  }
+  for (const component of components) {
+    if (component.language !== "ja" || JSON.stringify(component.layouts) !== JSON.stringify(["jp"])) {
+      throw new Error(`engine layout is not ja/jp: ${JSON.stringify(component)}`);
+    }
+  }
+}
+
+async function seedPreviousState(extensionId) {
+  const worker = await waitForWorker(extensionId);
+  const sw = await openSocket(worker.webSocketDebuggerUrl);
+  const saved = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async () => {
+      await chrome.runtime.sendMessage({ mozkey: "engine", op: "ready" });
+      await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "replaceUserDictionary",
+        entries: [{ reading: "もずきー", word: "Mozkey辞書" }],
+      });
+      await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "commit",
+        reading: "にほん",
+        choices: [0],
+      });
+      const profile = await chrome.runtime.sendMessage({ mozkey: "engine", op: "exportProfile" });
+      const userDictionary = [{ reading: "もずきー", word: "Mozkey辞書" }];
+      await chrome.storage.local.set({ profile, userDictionary });
+      return { profile, userDictionary };
+    })()`,
+  });
+  sw.close();
+  if (!saved.result?.value?.profile || !saved.result?.value?.userDictionary) {
+    throw new Error(`could not seed previous release state: ${JSON.stringify(saved.result?.value ?? saved)}`);
+  }
+  return saved.result.value;
+}
+
+async function assertStoredState(extensionId, saved) {
+  const worker = await waitForWorker(extensionId);
+  const sw = await openSocket(worker.webSocketDebuggerUrl);
+  const stored = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.storage.local.get(["profile", "userDictionary"])`,
+  });
+  const value = stored.result?.value ?? {};
+  if (JSON.stringify(value.userDictionary) !== JSON.stringify(saved.userDictionary)) {
+    sw.close();
+    throw new Error(`user dictionary was not kept: ${JSON.stringify(value.userDictionary)}`);
+  }
+  if (!saved.profile?.files || !value.profile || typeof value.profile !== "object" || !value.profile.files) {
+    sw.close();
+    throw new Error("learning profile was not kept");
+  }
+  const converted = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async () => {
+      const result = await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "convert",
+        reading: "もずきー",
+      });
+      return (result?.segments ?? []).flatMap((segment) => (segment.candidates ?? []).map((candidate) => candidate.value));
+    })()`,
+  });
+  sw.close();
+  if (!(converted.result?.value ?? []).includes("Mozkey辞書")) {
+    throw new Error(`kept dictionary was not used: ${JSON.stringify(converted.result?.value)}`);
+  }
+  console.log("upgrade storage ok");
 }
 
 function report(name, result) {
@@ -136,6 +224,114 @@ async function concurrentStart(browser, extensionId) {
   return checked;
 }
 
+async function assignShortcut(browser, extensionId) {
+  const watched = await watchWorker(extensionId);
+  const shortcuts = await send(browser, "Target.createTarget", {
+    url: "chrome://extensions/shortcuts",
+  });
+  await delay(1200);
+  const pageTarget = (await listTargets()).find((target) => target.id === shortcuts.targetId);
+  if (!pageTarget?.webSocketDebuggerUrl) {
+    throw new Error("shortcuts page not found");
+  }
+  const page = await openSocket(pageTarget.webSocketDebuggerUrl);
+  const probe = await send(browser, "Target.createTarget", {
+    url: `chrome-extension://${extensionId}/extension/options.html`,
+  });
+  await delay(600);
+  const probeTarget = (await listTargets()).find((target) => target.id === probe.targetId);
+  const probePage = await openSocket(probeTarget.webSocketDebuggerUrl);
+  const inactive = await send(probePage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.runtime.sendMessage({ mozkey: "refresh-ime-ui" })`,
+  });
+  probePage.close();
+  if (inactive.result?.value?.ok !== true) {
+    page.close();
+    watched.close();
+    throw new Error(`inactive IME refresh failed: ${JSON.stringify(inactive.result?.value ?? inactive)}`);
+  }
+  const assigned = await send(page, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      chrome.developerPrivate.updateExtensionCommand({
+        extensionId: ${JSON.stringify(extensionId)},
+        commandName: "toggle-input-mode",
+        keybinding: "Ctrl+Shift+Y",
+      }, () => resolve(chrome.runtime.lastError ? chrome.runtime.lastError.message : "assigned"));
+    })`,
+  });
+  if (assigned.result?.value !== "assigned") {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut assign failed: ${JSON.stringify(assigned.result?.value ?? assigned)}`);
+  }
+  const commands = await send(watched.sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: "chrome.commands.getAll()",
+  });
+  const shortcut = (commands.result?.value ?? []).find((command) => command.name === "toggle-input-mode")?.shortcut ?? "";
+  if (shortcut !== "Ctrl+Shift+Y") {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut was not stored: ${JSON.stringify(commands.result?.value)}`);
+  }
+  const runtimeErrors = await send(page, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      chrome.developerPrivate.getExtensionsInfo({}, (list) => {
+        const ext = list.find((item) => item.id === ${JSON.stringify(extensionId)});
+        resolve((ext?.runtimeErrors ?? []).map((error) => error.message ?? String(error)));
+      });
+    })`,
+  });
+  if ((runtimeErrors.result?.value ?? []).length > 0) {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut assignment left extension errors: ${JSON.stringify(runtimeErrors.result?.value)}`);
+  }
+  const options = await send(browser, "Target.createTarget", {
+    url: `chrome-extension://${extensionId}/extension/options.html`,
+  });
+  await delay(600);
+  const optionsTarget = (await listTargets()).find((target) => target.id === options.targetId);
+  const optionsPage = await openSocket(optionsTarget.webSocketDebuggerUrl);
+  const toggled = await send(optionsPage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.runtime.sendMessage({ mozkey: "toggle-input-mode" })`,
+  });
+  const shown = await send(optionsPage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      const started = Date.now();
+      const tick = () => {
+        const text = document.querySelector("#shortcut-status")?.textContent ?? "";
+        if (text.includes("Ctrl+Shift+Y") || Date.now() - started > 3000) resolve(text);
+        else setTimeout(tick, 50);
+      };
+      tick();
+    })`,
+  });
+  optionsPage.close();
+  page.close();
+  await delay(500);
+  const checked = await engineCheck(browser, extensionId, watched.errors);
+  watched.close();
+  if (toggled.result?.value?.ok !== true) {
+    throw new Error(`toggle command failed: ${JSON.stringify(toggled.result?.value ?? toggled)}`);
+  }
+  if (!String(shown.result?.value ?? "").includes("Ctrl+Shift+Y")) {
+    throw new Error(`options page did not show the shortcut: ${JSON.stringify(shown.result?.value)}`);
+  }
+  return checked;
+}
+
 async function engineCheck(browser, extensionId, errors) {
   const engine = await waitForEngine(extensionId);
   const page = await openSocket(engine.webSocketDebuggerUrl);
@@ -193,7 +389,7 @@ async function downloadPreviousRelease() {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   }
   const response = await fetch(
-    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/latest",
+    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/tags/v0.1.4",
     { headers },
   );
   if (!response.ok) {

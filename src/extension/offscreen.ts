@@ -25,6 +25,7 @@ type EngineRequest =
 
 let converter: Converter | null = null;
 let ready: Promise<void> | null = null;
+let profileImported = false;
 
 function ensureReady(): Promise<void> {
   if (!ready) {
@@ -79,7 +80,11 @@ async function handle(message: EngineRequest): Promise<unknown> {
       converter.replaceUserDictionary(message.entries);
       return converter.exportProfile();
     case "importProfile":
+      if (profileImported) {
+        return { ok: true };
+      }
       converter.importProfile(message.profile);
+      profileImported = true;
       return { ok: true };
     case "exportProfile":
       return converter.exportProfile();

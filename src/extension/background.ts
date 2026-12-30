@@ -1,8 +1,8 @@
 import type { Conversion, Converter, ProfileSnapshot, UserDictionaryEntry } from "../engine/types.ts";
 import { ImeSession, type ImeView } from "../session/ime.ts";
 import { defaultSettings, parseSettings, type ImeSettings } from "../session/settings.ts";
-
-const ENGINE_ID = "mozkey";
+import { engineAfterDeactivate, isMozkeyEngine, modeForEngine } from "./engines.ts";
+import { ImeSurface } from "./ime_surface.ts";
 
 class RemoteConverter implements Converter {
   private restored = false;
@@ -73,13 +73,85 @@ class RemoteConverter implements Converter {
 const converter = new RemoteConverter();
 let session = new ImeSession(converter, defaultSettings);
 let settings: ImeSettings = defaultSettings;
-let contextId: number | null = null;
-let liveTimer: ReturnType<typeof setTimeout> | null = null;
 let keyChain: Promise<void> = Promise.resolve();
 let engineStart: Promise<void> | null = null;
 let diagnosticEnabled = false;
 let diagnosticWrite: Promise<void> = Promise.resolve();
 let candidateWindowVisible = false;
+let activeEngineId: string | null = null;
+
+const ime = chrome.input == null ? undefined : chrome.input.ime;
+const surface = new ImeSurface({
+  async commitText(contextId, text) {
+    if (ime && engineIsActive()) {
+      await ignoreInactive(() => ime.commitText({ contextID: contextId, text }));
+    }
+  },
+  async clearComposition(contextId) {
+    if (ime && engineIsActive()) {
+      await ignoreInactive(() => ime.clearComposition({ contextID: contextId }));
+    }
+  },
+  async setComposition(contextId, text) {
+    if (ime && engineIsActive()) {
+      await ignoreInactive(() => ime.setComposition({ contextID: contextId, text, cursor: text.length }));
+    }
+  },
+  async showCandidates(contextId, view) {
+    if (!ime || !engineIsActive()) {
+      return;
+    }
+    if (!candidateWindowVisible) {
+      void recordLifecycle("candidateWindow", "show");
+      candidateWindowVisible = true;
+    }
+    await ignoreInactive(() =>
+      ime.setCandidates({
+        contextID: contextId,
+        candidates: view.candidates.map((candidate, index) => ({
+          candidate,
+          id: index,
+          label: String((index % settings.candidateWindow.pageSize) + 1),
+        })),
+      }),
+    );
+    await ignoreInactive(() =>
+      ime.setCandidateWindowProperties({
+        engineID: activeEngineId ?? "",
+        properties: {
+          visible: true,
+          cursorVisible: settings.candidateWindow.cursorVisible,
+          vertical: settings.candidateWindow.vertical,
+          pageSize: settings.candidateWindow.pageSize,
+          currentCandidateIndex: view.candidateIndex,
+          totalCandidates: view.candidates.length,
+          windowPosition: "composition",
+        },
+      }),
+    );
+    await ignoreInactive(() =>
+      ime.setCursorPosition({
+        contextID: contextId,
+        candidateID: view.candidateIndex,
+      }),
+    );
+  },
+  async hideCandidateWindow() {
+    if (!ime || !engineIsActive()) {
+      return;
+    }
+    await ignoreInactive(() =>
+      ime.setCandidateWindowProperties({
+        engineID: activeEngineId ?? "",
+        properties: { visible: false },
+      }),
+    );
+    if (candidateWindowVisible) {
+      void recordLifecycle("candidateWindow", "hide");
+      candidateWindowVisible = false;
+    }
+  },
+});
 
 void chrome.storage.local.get(["settings", "diagnosticEnabled"]).then((stored) => {
   settings = parseSettings(stored.settings);
@@ -92,27 +164,59 @@ chrome.runtime.onInstalled.addListener(() => {
   void ensureEngine().catch(() => undefined);
 });
 
-const ime = chrome.input == null ? undefined : chrome.input.ime;
 if (ime) {
   ime.onActivate.addListener((engineId) => {
-    if (engineId !== ENGINE_ID) {
+    const mode = modeForEngine(engineId);
+    if (mode === null) {
       return;
     }
+    activeEngineId = engineId;
     void recordLifecycle("onActivate", engineId);
-    void ensureEngine().then(() => applyCandidateWindow()).catch(() => undefined);
-    void updateModeMenu();
+    keyChain = keyChain.then(async () => {
+      if (activeEngineId !== engineId) {
+        return;
+      }
+      surface.cancelLiveConversion();
+      session.reset();
+      await surface.dismiss();
+      await ensureEngine();
+      if (activeEngineId !== engineId) {
+        return;
+      }
+      await session.setInputMode(mode);
+      await applyCandidateWindow();
+      await updateModeMenu();
+    }).catch(() => undefined);
   });
 
   ime.onFocus.addListener((context) => {
-    contextId = context.contextID;
+    surface.focus(context.contextID);
     void recordLifecycle("onFocus", String(context.contextID));
     void ensureEngine().catch(() => undefined);
   });
 
   ime.onBlur.addListener((blurredId) => {
     void recordLifecycle("onBlur", String(blurredId));
-    contextId = null;
-    session.reset();
+    keyChain = keyChain.then(async () => {
+      session.reset();
+      await surface.blur();
+    }).catch(() => undefined);
+  });
+
+  ime.onDeactivated.addListener((engineId) => {
+    if (!isMozkeyEngine(engineId)) {
+      return;
+    }
+    void recordLifecycle("onDeactivated", engineId);
+    keyChain = keyChain.then(async () => {
+      if (activeEngineId !== engineId) {
+        activeEngineId = engineAfterDeactivate(activeEngineId, engineId);
+        return;
+      }
+      session.reset();
+      await surface.dismiss();
+      activeEngineId = engineAfterDeactivate(activeEngineId, engineId);
+    }).catch(() => undefined);
   });
 
   ime.onInputContextUpdate.addListener((context) => {
@@ -120,27 +224,31 @@ if (ime) {
   });
 
   ime.onMenuItemActivated.addListener((engineId, name) => {
-    if (engineId !== ENGINE_ID) {
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId) {
       return;
     }
     if (name !== "hiragana" && name !== "direct") {
       return;
     }
-    void session.setInputMode(name).then(async (view) => {
+    keyChain = keyChain.then(async () => {
+      surface.cancelLiveConversion();
+      const view = await session.setInputMode(name);
       await render(view);
+      await surface.dismiss();
       await updateModeMenu();
-    });
+    }).catch(() => undefined);
   });
 
   ime.onReset.addListener(() => {
-    session.reset();
-    if (contextId !== null) {
-      void ime.clearComposition({ contextID: contextId });
-    }
+    void recordLifecycle("onReset", activeEngineId ?? "");
+    keyChain = keyChain.then(async () => {
+      session.reset();
+      await surface.dismiss();
+    }).catch(() => undefined);
   });
 
   ime.onCandidateClicked.addListener((engineId, candidateId) => {
-    if (engineId !== ENGINE_ID || contextId === null) {
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId || surface.currentContext() === null) {
       return;
     }
     keyChain = keyChain.then(async () => {
@@ -152,13 +260,18 @@ if (ime) {
   });
 
   ime.onKeyEvent.addListener((engineId, keyData, requestId) => {
-    if (engineId !== ENGINE_ID || contextId === null) {
-      void recordDiagnostic(keyData, false, contextId === null ? "contextなし" : "別エンジン");
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId || surface.currentContext() === null) {
+      void recordDiagnostic(keyData, false, surface.currentContext() === null ? "contextなし" : "別エンジン");
       return false;
     }
     keyChain = keyChain
       .then(async () => {
+        if (surface.currentContext() === null) {
+          ime.keyEventHandled(requestId, false);
+          return;
+        }
         await ensureEngine();
+        const modeBefore = session.currentInputMode();
         const view = await session.handleKey({
           key: keyData.key,
           code: keyData.code,
@@ -175,7 +288,11 @@ if (ime) {
         }
         await render(view);
         await updateModeMenu();
-        scheduleLiveConversion();
+        if (session.currentInputMode() !== modeBefore) {
+          await surface.dismiss();
+        } else {
+          scheduleLiveConversion();
+        }
         ime.keyEventHandled(requestId, true);
       })
       .catch(() => {
@@ -196,7 +313,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.settings) {
     settings = parseSettings(changes.settings.newValue);
     session.setSettings(settings);
-    void applyCandidateWindow();
+    void applyCandidateWindow().catch(() => undefined);
   }
   if (changes.userDictionary) {
     void converter.replaceUserDictionary(parseDictionary(changes.userDictionary.newValue));
@@ -204,93 +321,39 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 function scheduleLiveConversion(): void {
-  if (liveTimer) {
-    clearTimeout(liveTimer);
-    liveTimer = null;
-  }
-  if (!settings.liveConversion) {
-    return;
-  }
-  liveTimer = setTimeout(() => {
-    void session.applyLiveConversion().then((view) => {
-      if (view.handled) {
-        void render(view);
-      }
-    });
-  }, settings.liveDelayMs);
+  surface.scheduleLiveConversion(settings.liveDelayMs, settings.liveConversion, async (generation) => {
+    const view = await session.applyLiveConversion();
+    if (view.handled && generation === surface.currentGeneration()) {
+      await surface.render(view, generation);
+    }
+  });
 }
 
 async function render(view: ImeView): Promise<void> {
-  if (contextId === null || !ime) {
-    return;
-  }
-  if (view.commit !== null) {
-    await ime.commitText({ contextID: contextId, text: view.commit });
-  }
-  if (view.composition.length === 0) {
-    await ime.clearComposition({ contextID: contextId });
-  } else {
-    await ime.setComposition({
-      contextID: contextId,
-      text: view.composition,
-      cursor: view.composition.length,
-    });
-  }
-  if (view.showCandidates) {
-    if (!candidateWindowVisible) {
-      void recordLifecycle("candidateWindow", "show");
-      candidateWindowVisible = true;
-    }
-    await ime.setCandidates({
-      contextID: contextId,
-      candidates: view.candidates.map((candidate, index) => ({
-        candidate,
-        id: index,
-        label: String((index % settings.candidateWindow.pageSize) + 1),
-      })),
-    });
-    await ime.setCandidateWindowProperties({
-      engineID: ENGINE_ID,
-      properties: {
-        visible: true,
-        cursorVisible: settings.candidateWindow.cursorVisible,
-        vertical: settings.candidateWindow.vertical,
-        pageSize: settings.candidateWindow.pageSize,
-        currentCandidateIndex: view.candidateIndex,
-        totalCandidates: view.candidates.length,
-        windowPosition: "composition",
-      },
-    });
-    await ime.setCursorPosition({
-      contextID: contextId,
-      candidateID: view.candidateIndex,
-    });
-  } else {
-    await ime.setCandidateWindowProperties({
-      engineID: ENGINE_ID,
-      properties: { visible: false },
-    });
-    if (candidateWindowVisible) {
-      void recordLifecycle("candidateWindow", "hide");
-      candidateWindowVisible = false;
-    }
-  }
+  await surface.render(view, surface.currentGeneration());
 }
 
 chrome.commands.onCommand.addListener((command) => {
   if (command !== "toggle-input-mode") {
     return;
   }
-  keyChain = keyChain.then(async () => {
-    const next = session.currentInputMode() === "hiragana" ? "direct" : "hiragana";
-    const view = await session.setInputMode(next);
-    await recordLifecycle("command", next);
-    await render(view);
-    await updateModeMenu();
-  });
+  keyChain = keyChain.then(() => toggleInputMode()).catch(() => undefined);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (isToggleRequest(message)) {
+    keyChain = keyChain
+      .then(() => toggleInputMode())
+      .then(() => reply({ ok: true, mode: session.currentInputMode() }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (isRefreshRequest(message)) {
+    void refreshImeUi()
+      .then(() => reply({ ok: true, active: engineIsActive() }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
   if (!isDiagnosticMark(message)) {
     return;
   }
@@ -298,13 +361,30 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   return true;
 });
 
+async function toggleInputMode(): Promise<void> {
+  surface.cancelLiveConversion();
+  await ensureEngine();
+  const next = session.currentInputMode() === "hiragana" ? "direct" : "hiragana";
+  const view = await session.setInputMode(next);
+  await recordLifecycle("command", next);
+  await render(view);
+  await surface.dismiss();
+  await updateModeMenu();
+}
+
+async function refreshImeUi(): Promise<void> {
+  await applyCandidateWindow();
+  await updateModeMenu();
+  await surface.dismiss();
+}
+
 async function updateModeMenu(): Promise<void> {
-  if (!ime) {
+  if (!ime || !engineIsActive()) {
     return;
   }
   const mode = session.currentInputMode();
-  await ime.setMenuItems({
-    engineID: ENGINE_ID,
+  await ignoreInactive(() => ime.setMenuItems({
+    engineID: activeEngineId ?? "",
     items: [
       {
         id: "hiragana",
@@ -319,22 +399,36 @@ async function updateModeMenu(): Promise<void> {
         checked: mode === "direct",
       },
     ],
-  });
+  }));
 }
 
 async function applyCandidateWindow(): Promise<void> {
-  if (!ime) {
+  if (!ime || !engineIsActive()) {
     return;
   }
-  await ime.setCandidateWindowProperties({
-    engineID: ENGINE_ID,
-    properties: {
-      vertical: settings.candidateWindow.vertical,
-      pageSize: settings.candidateWindow.pageSize,
-      cursorVisible: settings.candidateWindow.cursorVisible,
-      windowPosition: "composition",
-    },
-  });
+  await ignoreInactive(() =>
+    ime.setCandidateWindowProperties({
+      engineID: activeEngineId ?? "",
+      properties: {
+        vertical: settings.candidateWindow.vertical,
+        pageSize: settings.candidateWindow.pageSize,
+        cursorVisible: settings.candidateWindow.cursorVisible,
+        windowPosition: "composition",
+      },
+    }),
+  );
+}
+
+async function ignoreInactive(call: () => Promise<unknown>): Promise<void> {
+  try {
+    await call();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("not active") || message.includes("not available") || message.includes("Context is not active")) {
+      return;
+    }
+    throw error;
+  }
 }
 
 function ensureEngine(): Promise<void> {
@@ -433,6 +527,24 @@ async function appendDiagnostic(entry: Record<string, unknown>): Promise<void> {
     await chrome.storage.local.set({ keyDiagnostics: next });
   });
   await diagnosticWrite;
+}
+
+function engineIsActive(): boolean {
+  return activeEngineId !== null && isMozkeyEngine(activeEngineId);
+}
+
+function isRefreshRequest(message: unknown): message is { mozkey: "refresh-ime-ui" } {
+  if (typeof message !== "object" || message === null) {
+    return false;
+  }
+  return (message as { mozkey?: unknown }).mozkey === "refresh-ime-ui";
+}
+
+function isToggleRequest(message: unknown): message is { mozkey: "toggle-input-mode" } {
+  if (typeof message !== "object" || message === null) {
+    return false;
+  }
+  return (message as { mozkey?: unknown }).mozkey === "toggle-input-mode";
 }
 
 function isDiagnosticMark(message: unknown): message is { mozkey: "diagnostic-mark"; label: string } {

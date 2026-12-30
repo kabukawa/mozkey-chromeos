@@ -24,6 +24,7 @@ declare namespace chrome {
     }): Promise<void>;
   }
   namespace commands {
+    function getAll(): Promise<Array<{ name?: string; shortcut?: string; description?: string }>>;
     const onCommand: {
       addListener(callback: (command: string) => void): void;
     };
@@ -57,6 +58,7 @@ type ImeApi = {
     addListener(callback: (context: { contextID: number; type?: string }) => void): void;
   };
   onReset: { addListener(callback: () => void): void };
+  onDeactivated: { addListener(callback: (engineId: string) => void): void };
   onMenuItemActivated: {
     addListener(callback: (engineId: string, name: string) => void): void;
   };

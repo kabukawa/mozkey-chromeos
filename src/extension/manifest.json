@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mozkey for ChromeOS Flex",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Unofficial Japanese IME for ChromeOS Flex. Mozkey/Mozc converter runs locally as WebAssembly.",
   "permissions": ["input", "storage", "offscreen"],
   "background": {
@@ -14,8 +14,14 @@
   },
   "input_components": [
     {
-      "name": "Mozkey",
-      "id": "mozkey",
+      "name": "Mozkey ひらがな",
+      "id": "mozkey_hiragana",
+      "language": "ja",
+      "layouts": ["jp"]
+    },
+    {
+      "name": "Mozkey 直接入力",
+      "id": "mozkey_direct",
       "language": "ja",
       "layouts": ["jp"]
     }
@@ -23,7 +29,7 @@
   "commands": {
     "toggle-input-mode": {
       "suggested_key": {
-        "default": "Ctrl+Shift+M"
+        "default": "Ctrl+Shift+Y"
       },
       "description": "ひらがな入力と直接入力を切り替える"
     }
