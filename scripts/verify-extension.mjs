@@ -36,25 +36,10 @@ try {
   if (typeof extensionId !== "string") {
     throw new Error(`loadUnpacked failed: ${JSON.stringify(loaded)}`);
   }
-  const engine = await waitForEngine(extensionId);
-  const page = await openSocket(engine.webSocketDebuggerUrl);
-  const result = await send(page, "Runtime.evaluate", {
-    expression: `(async () => {
-      for (let i = 0; i < 50; i++) {
-        if (globalThis.mozkeyEngineReady) return { ok: 1 };
-        if (globalThis.mozkeyEngineError) return { ok: 0, error: globalThis.mozkeyEngineError };
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      return { ok: 0, error: "timeout" };
-    })()`,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  page.close();
+  const value = await waitForEngineReady(extensionId);
   browser.close();
-  const value = result.result?.value;
   if (!value || value.ok !== 1) {
-    throw new Error(`engine initialization failed: ${JSON.stringify(result)}`);
+    throw new Error(`engine initialization failed: ${JSON.stringify(value)}`);
   }
   console.log("extension loaded", extensionId);
   console.log("engine initialized", value.ok);
@@ -77,6 +62,38 @@ async function waitForVersion() {
     await delay(250);
   }
   throw new Error(`chrome debugger did not start\n${stderr}`);
+}
+
+async function waitForEngineReady(extensionId) {
+  let lastError = "timeout";
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const engine = await waitForEngine(extensionId);
+    const page = await openSocket(engine.webSocketDebuggerUrl);
+    try {
+      const result = await send(page, "Runtime.evaluate", {
+        expression: `(async () => {
+          for (let i = 0; i < 50; i++) {
+            if (globalThis.mozkeyEngineReady) return { ok: 1 };
+            if (globalThis.mozkeyEngineError) return { ok: 0, error: globalThis.mozkeyEngineError };
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          return { ok: 0, error: "timeout" };
+        })()`,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      page.close();
+      return result.result?.value;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      page.close();
+      if (!lastError.includes("Execution context was destroyed")) {
+        throw error;
+      }
+      await delay(250);
+    }
+  }
+  return { ok: 0, error: lastError };
 }
 
 async function waitForEngine(extensionId) {

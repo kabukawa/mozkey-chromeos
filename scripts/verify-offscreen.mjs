@@ -134,18 +134,28 @@ async function concurrentStart(browser, extensionId) {
 async function engineCheck(browser, extensionId, errors) {
   const engine = await waitForEngine(extensionId);
   const page = await openSocket(engine.webSocketDebuggerUrl);
-  const ready = await send(page, "Runtime.evaluate", {
-    awaitPromise: true,
-    returnByValue: true,
-    expression: `(async () => {
-      for (let i = 0; i < 50; i++) {
-        if (globalThis.mozkeyEngineReady) return true;
-        if (globalThis.mozkeyEngineError) return globalThis.mozkeyEngineError;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      return false;
-    })()`,
-  });
+  let ready;
+  try {
+    ready = await send(page, "Runtime.evaluate", {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        for (let i = 0; i < 50; i++) {
+          if (globalThis.mozkeyEngineReady) return true;
+          if (globalThis.mozkeyEngineError) return globalThis.mozkeyEngineError;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return false;
+      })()`,
+    });
+  } catch (error) {
+    page.close();
+    if (!String(error).includes("Execution context was destroyed")) {
+      throw error;
+    }
+    await delay(250);
+    return engineCheck(browser, extensionId, errors);
+  }
   page.close();
   const worker = await waitForWorker(extensionId);
   const sw = await openSocket(worker.webSocketDebuggerUrl);
@@ -170,6 +180,19 @@ async function engineCheck(browser, extensionId, errors) {
 }
 
 async function watchWorker(extensionId) {
+  let lastError = "service worker socket failed";
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      return await attachWorker(extensionId);
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      await delay(200);
+    }
+  }
+  throw new Error(lastError);
+}
+
+async function attachWorker(extensionId) {
   const worker = await waitForWorker(extensionId);
   const sw = await openSocket(worker.webSocketDebuggerUrl);
   const errors = [];
@@ -185,6 +208,14 @@ async function watchWorker(extensionId) {
   });
   await send(sw, "Runtime.enable", {});
   return { sw, errors };
+}
+
+function openSocket(url) {
+  const socket = new WebSocket(url);
+  return new Promise((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(socket));
+    socket.addEventListener("error", () => reject(new Error(`websocket failed: ${url}`)));
+  });
 }
 
 async function waitForEngine(extensionId) {
@@ -230,14 +261,6 @@ async function waitForVersion() {
     await delay(250);
   }
   throw new Error(`chrome debugger did not start\n${stderr}`);
-}
-
-function openSocket(url) {
-  const socket = new WebSocket(url);
-  return new Promise((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(socket));
-    socket.addEventListener("error", reject);
-  });
 }
 
 function send(socket, method, params) {
