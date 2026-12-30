@@ -57,6 +57,7 @@ type ImeApi = {
     addListener(callback: (context: { contextID: number; type?: string }) => void): void;
   };
   onReset: { addListener(callback: () => void): void };
+  onDeactivated: { addListener(callback: (engineId: string) => void): void };
   onMenuItemActivated: {
     addListener(callback: (engineId: string, name: string) => void): void;
   };
