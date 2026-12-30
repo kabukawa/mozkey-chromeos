@@ -76,15 +76,16 @@ let settings: ImeSettings = defaultSettings;
 let contextId: number | null = null;
 let liveTimer: ReturnType<typeof setTimeout> | null = null;
 let keyChain: Promise<void> = Promise.resolve();
+let engineStart: Promise<void> | null = null;
 
 void chrome.storage.local.get("settings").then((stored) => {
   settings = parseSettings(stored.settings);
   session.setSettings(settings);
 });
-void ensureEngine();
+void ensureEngine().catch(() => undefined);
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureEngine();
+  void ensureEngine().catch(() => undefined);
 });
 
 const ime = chrome.input == null ? undefined : chrome.input.ime;
@@ -93,13 +94,13 @@ if (ime) {
     if (engineId !== ENGINE_ID) {
       return;
     }
-    void ensureEngine().then(() => applyCandidateWindow());
+    void ensureEngine().then(() => applyCandidateWindow()).catch(() => undefined);
     void updateModeMenu();
   });
 
   ime.onFocus.addListener((context) => {
     contextId = context.contextID;
-    void ensureEngine();
+    void ensureEngine().catch(() => undefined);
   });
 
   ime.onBlur.addListener(() => {
@@ -133,6 +134,7 @@ if (ime) {
     }
     keyChain = keyChain
       .then(async () => {
+        await ensureEngine();
         const view = await session.handleKey({
           key: keyData.key,
           code: keyData.code,
@@ -271,18 +273,44 @@ async function applyCandidateWindow(): Promise<void> {
   });
 }
 
-async function ensureEngine(): Promise<void> {
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ["OFFSCREEN_DOCUMENT"],
-  });
-  if (contexts.length === 0) {
+function ensureEngine(): Promise<void> {
+  if (!engineStart) {
+    engineStart = startEngine().catch((error: unknown) => {
+      engineStart = null;
+      throw error;
+    });
+  }
+  return engineStart;
+}
+
+async function startEngine(): Promise<void> {
+  await ensureOffscreenDocument();
+  await converter.ready();
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await hasOffscreenDocument()) {
+    return;
+  }
+  try {
     await chrome.offscreen.createDocument({
       url: "extension/offscreen.html",
       reasons: ["WORKERS"],
       justification: "Keep the conversion engine loaded after the service worker stops.",
     });
+  } catch (error) {
+    if (await hasOffscreenDocument()) {
+      return;
+    }
+    throw error;
   }
-  await converter.ready();
+}
+
+async function hasOffscreenDocument(): Promise<boolean> {
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"],
+  });
+  return contexts.length > 0;
 }
 
 function parseProfile(value: unknown): ProfileSnapshot | undefined {

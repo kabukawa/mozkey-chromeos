@@ -40,3 +40,4 @@ jobs:
           npm run build
           npm test
           CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-extension.mjs
+          CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-offscreen.mjs
