@@ -181,6 +181,60 @@ test("candidate window keys move, choose, and stay inside the IME", async () => 
   assert.equal(click.commit, "候補3");
 });
 
+test("escape arrives as Esc and shift space moves to the previous candidate", async () => {
+  const converter = new FakeConverter();
+  converter.convert = (reading: string) => ({
+    segments: [
+      {
+        reading,
+        candidates: [{ value: "候補1" }, { value: "候補2" }],
+      },
+    ],
+  });
+  const session = new ImeSession(converter, {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await typeKeys(session, "kouho");
+  await session.handleKey({ key: " ", code: "Space", type: "keydown" });
+  const next = await session.handleKey({ key: " ", code: "Space", type: "keydown" });
+  assert.equal(next.candidateIndex, 1);
+  const previous = await session.handleKey({
+    key: " ",
+    code: "Space",
+    type: "keydown",
+    shiftKey: true,
+  });
+  assert.equal(previous.candidateIndex, 0);
+  const cancelled = await session.handleKey({ key: "Esc", code: "Escape", type: "keydown" });
+  assert.equal(cancelled.handled, true);
+  assert.equal(cancelled.showCandidates, false);
+});
+
+test("jis brackets become corner brackets", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  const open = await session.handleKey({ key: "[", code: "BracketLeft", type: "keydown" });
+  assert.equal(open.composition, "「");
+  const close = await session.handleKey({ key: "]", code: "BracketRight", type: "keydown" });
+  assert.equal(close.composition, "「」");
+});
+
+test("convert and muhenkan are recognized from code when key is empty", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await typeKeys(session, "tesuto");
+  const kana = await session.handleKey({ key: "", code: "NonConvert", type: "keydown" });
+  assert.equal(kana.commit, "てすと");
+  await typeKeys(session, "watashihanihongowohanasu");
+  const converted = await session.handleKey({ key: "\u0000", code: "Convert", type: "keydown" });
+  assert.equal(converted.composition, "私は日本語を話す");
+});
+
 test("live conversion replaces the composition after the delay hook", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,

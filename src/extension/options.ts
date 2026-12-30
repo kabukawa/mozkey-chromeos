@@ -122,6 +122,18 @@ diagnosticToggle?.addEventListener("change", () => {
   void chrome.storage.local.set({ diagnosticEnabled: enabled });
 });
 
+document.querySelector("#mark-diagnostics")?.addEventListener("click", () => {
+  const input = document.querySelector("#diagnostic-step");
+  const label = input instanceof HTMLInputElement ? input.value.trim() : "";
+  if (!label) {
+    setStatus("手順の名前を入れてください");
+    return;
+  }
+  void chrome.runtime.sendMessage({ mozkey: "diagnostic-mark", label }).then(() => {
+    setStatus("手順の区切りを入れました");
+  });
+});
+
 document.querySelector("#copy-diagnostics")?.addEventListener("click", () => {
   const text = document.querySelector("#diagnostics")?.textContent ?? "";
   void navigator.clipboard.writeText(text).then(() => setStatus("診断結果をコピーしました"));
@@ -159,24 +171,34 @@ function formatDiagnostic(value: unknown): string {
     return "";
   }
   const entry = value as {
+    kind?: unknown;
     type?: unknown;
     key?: unknown;
     code?: unknown;
+    keyCode?: unknown;
     shiftKey?: unknown;
     ctrlKey?: unknown;
     altKey?: unknown;
     mode?: unknown;
     handled?: unknown;
+    detail?: unknown;
   };
+  if (entry.kind === "event") {
+    return ["event", String(entry.type ?? ""), String(entry.detail ?? ""), String(entry.mode ?? "")]
+      .filter((part) => part.length > 0)
+      .join(" ");
+  }
   return [
     String(entry.type ?? ""),
     String(entry.key ?? ""),
     String(entry.code ?? ""),
+    entry.keyCode === "" || entry.keyCode === undefined ? "" : `keyCode=${String(entry.keyCode)}`,
     entry.shiftKey === true ? "Shift" : "",
     entry.ctrlKey === true ? "Ctrl" : "",
     entry.altKey === true ? "Alt" : "",
     String(entry.mode ?? ""),
     entry.handled === true ? "処理" : "素通し",
+    String(entry.detail ?? ""),
   ]
     .filter((part) => part.length > 0)
     .join(" ");
