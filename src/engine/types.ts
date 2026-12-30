@@ -12,11 +12,11 @@ export type Conversion = {
 };
 
 export type Converter = {
-  convert(reading: string): Conversion;
-  commit(reading: string, choices: readonly number[]): void;
-  replaceUserDictionary(entries: readonly UserDictionaryEntry[]): void;
-  exportProfile(): ProfileSnapshot;
-  importProfile(snapshot: ProfileSnapshot): void;
+  convert(reading: string): Conversion | Promise<Conversion>;
+  commit(reading: string, choices: readonly number[]): void | Promise<void>;
+  replaceUserDictionary(entries: readonly UserDictionaryEntry[]): void | Promise<void>;
+  exportProfile(): ProfileSnapshot | Promise<ProfileSnapshot>;
+  importProfile(snapshot: ProfileSnapshot): void | Promise<void>;
 };
 
 export type UserDictionaryEntry = {

@@ -8,9 +8,13 @@ import {
   type RomajiState,
 } from "./romaji.ts";
 import type { ImeSettings } from "./settings.ts";
+import { modeCommand } from "./mode_keys.ts";
+
+export type InputMode = "hiragana" | "direct";
 
 export type KeyInput = {
   readonly key: string;
+  readonly code?: string;
   readonly type: "keydown" | "keyup";
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -39,6 +43,7 @@ type Mode =
 
 export class ImeSession {
   private mode: Mode = { kind: "idle" };
+  private inputMode: InputMode = "hiragana";
 
   private readonly converter: Converter;
   private settings: ImeSettings;
@@ -58,16 +63,36 @@ export class ImeSession {
     this.settings = settings;
   }
 
+  currentInputMode(): InputMode {
+    return this.inputMode;
+  }
+
   reset(): ImeView {
     this.mode = { kind: "idle" };
     return view(false, "", null, [], 0, false);
   }
 
-  handleKey(input: KeyInput): ImeView {
+  async setInputMode(next: InputMode): Promise<ImeView> {
+    if (next === this.inputMode && this.mode.kind === "idle") {
+      return this.snapshot(true);
+    }
+    const commit = await this.commitPending();
+    this.inputMode = next;
+    return view(true, "", commit, [], 0, false);
+  }
+
+  async handleKey(input: KeyInput): Promise<ImeView> {
     if (input.type !== "keydown") {
       return this.snapshot(false);
     }
     if (input.ctrlKey || input.altKey) {
+      return this.snapshot(false);
+    }
+    const command = modeCommand(input.key, input.code);
+    if (command) {
+      return this.onModeKey(command);
+    }
+    if (this.inputMode === "direct") {
       return this.snapshot(false);
     }
     switch (this.mode.kind) {
@@ -84,21 +109,75 @@ export class ImeSession {
     }
   }
 
-  applyLiveConversion(): ImeView {
-    if (this.mode.kind !== "composing" || !this.settings.liveConversion) {
+  private async onModeKey(command: "toggle" | "direct" | "hiragana" | "convert" | "nonconvert"): Promise<ImeView> {
+    switch (command) {
+      case "toggle":
+        return this.setInputMode(this.inputMode === "hiragana" ? "direct" : "hiragana");
+      case "direct":
+        return this.setInputMode("direct");
+      case "hiragana":
+        return this.setInputMode("hiragana");
+      case "nonconvert":
+        if (this.mode.kind === "idle") {
+          return this.setInputMode("direct");
+        }
+        return this.commitWithoutConversion();
+      case "convert":
+        if (this.inputMode === "direct") {
+          return this.setInputMode("hiragana");
+        }
+        if (this.mode.kind === "composing") {
+          return this.startConversion(this.mode);
+        }
+        return this.snapshot(false);
+      default: {
+        const exhaustive: never = command;
+        return exhaustive;
+      }
+    }
+  }
+
+  private async commitWithoutConversion(): Promise<ImeView> {
+    if (this.mode.kind === "composing") {
+      const reading = flushRomaji(this.mode.romaji).kana;
+      this.mode = { kind: "idle" };
+      return view(true, "", reading, [], 0, false);
+    }
+    if (this.mode.kind === "converting") {
+      const reading = this.mode.reading;
+      this.mode = { kind: "idle" };
+      return view(true, "", reading, [], 0, false);
+    }
+    return this.snapshot(true);
+  }
+
+  private async commitPending(): Promise<string | null> {
+    if (this.mode.kind === "composing") {
+      const committed = await this.commitComposition(this.mode);
+      return committed.commit;
+    }
+    if (this.mode.kind === "converting") {
+      const committed = await this.commitConversion(this.mode);
+      return committed.commit;
+    }
+    return null;
+  }
+
+  async applyLiveConversion(): Promise<ImeView> {
+    if (this.inputMode !== "hiragana" || this.mode.kind !== "composing" || !this.settings.liveConversion) {
       return this.snapshot(false);
     }
     const reading = flushRomaji(this.mode.romaji).kana;
     if ([...reading].length < this.settings.liveMinChars) {
       return this.snapshot(false);
     }
-    const conversion = this.convert(reading);
+    const conversion = await this.convert(reading);
     const live = conversion.segments.map((segment) => segment.candidates[0]?.value ?? "").join("");
     this.mode = { kind: "composing", romaji: this.mode.romaji, live };
     return this.snapshot(true);
   }
 
-  private onIdle(input: KeyInput): ImeView {
+  private async onIdle(input: KeyInput): Promise<ImeView> {
     if (isRomajiKey(input.key)) {
       const romaji = pushRomaji(emptyRomaji(), input.key);
       this.mode = { kind: "composing", romaji, live: null };
@@ -107,10 +186,10 @@ export class ImeSession {
     return this.snapshot(false);
   }
 
-  private onComposing(
+  private async onComposing(
     input: KeyInput,
     mode: Extract<Mode, { kind: "composing" }>,
-  ): ImeView {
+  ): Promise<ImeView> {
     if (isRomajiKey(input.key)) {
       const romaji = pushRomaji(mode.romaji, input.key);
       this.mode = { kind: "composing", romaji, live: null };
@@ -129,7 +208,7 @@ export class ImeSession {
           : { kind: "composing", romaji: { kana: next, pending: "" }, live: null };
       return this.snapshot(true);
     }
-    if (input.key === " " || input.key === "Spacebar" || input.key === "Convert") {
+    if (input.key === " " || input.key === "Spacebar") {
       return this.startConversion(mode);
     }
     if (input.key === "Enter") {
@@ -142,10 +221,10 @@ export class ImeSession {
     return this.snapshot(false);
   }
 
-  private onConverting(
+  private async onConverting(
     input: KeyInput,
     mode: Extract<Mode, { kind: "converting" }>,
-  ): ImeView {
+  ): Promise<ImeView> {
     if (input.key === " " || input.key === "Spacebar" || input.key === "ArrowDown") {
       const choice = [...mode.choice];
       const segment = mode.conversion.segments[mode.segment];
@@ -184,8 +263,8 @@ export class ImeSession {
       return this.snapshot(true);
     }
     if (isRomajiKey(input.key)) {
-      const committed = this.commitConversion(mode);
-      const next = this.onIdle(input);
+      const committed = await this.commitConversion(mode);
+      const next = await this.onIdle(input);
       return {
         ...next,
         commit: committed.commit,
@@ -194,7 +273,7 @@ export class ImeSession {
     return this.snapshot(false);
   }
 
-  private afterComposition(): ImeView {
+  private async afterComposition(): Promise<ImeView> {
     if (this.mode.kind !== "composing") {
       return this.snapshot(true);
     }
@@ -209,12 +288,12 @@ export class ImeSession {
       const reading = flushRomaji({ kana: body, pending: "" }).kana;
       let text = reading + last;
       if (this.settings.liveConversion && [...reading].length >= this.settings.liveMinChars) {
-        const conversion = this.convert(reading);
+        const conversion = await this.convert(reading);
         text =
           conversion.segments
             .map((segment) => segment.candidates[0]?.value ?? "")
             .join("") + last;
-        this.converter.commit(
+        await this.converter.commit(
           reading,
           conversion.segments.map(() => 0),
         );
@@ -225,9 +304,9 @@ export class ImeSession {
     return this.snapshot(true);
   }
 
-  private startConversion(mode: Extract<Mode, { kind: "composing" }>): ImeView {
+  private async startConversion(mode: Extract<Mode, { kind: "composing" }>): Promise<ImeView> {
     const reading = flushRomaji(mode.romaji).kana;
-    const conversion = this.convert(reading);
+    const conversion = await this.convert(reading);
     this.mode = {
       kind: "converting",
       reading,
@@ -238,12 +317,12 @@ export class ImeSession {
     return this.snapshot(true);
   }
 
-  private commitComposition(mode: Extract<Mode, { kind: "composing" }>): ImeView {
+  private async commitComposition(mode: Extract<Mode, { kind: "composing" }>): Promise<ImeView> {
     const reading = flushRomaji(mode.romaji).kana;
     const text = mode.live ?? reading;
     if (mode.live) {
-      const conversion = this.convert(reading);
-      this.converter.commit(
+      const conversion = await this.convert(reading);
+      await this.converter.commit(
         reading,
         conversion.segments.map(() => 0),
       );
@@ -252,17 +331,18 @@ export class ImeSession {
     return view(true, "", text, [], 0, false);
   }
 
-  private commitConversion(mode: Extract<Mode, { kind: "converting" }>): ImeView {
+  private async commitConversion(mode: Extract<Mode, { kind: "converting" }>): Promise<ImeView> {
     const text = mode.conversion.segments
       .map((segment, index) => segment.candidates[mode.choice[index] ?? 0]?.value ?? "")
       .join("");
-    this.converter.commit(mode.reading, mode.choice);
+    await this.converter.commit(mode.reading, mode.choice);
     this.mode = { kind: "idle" };
     return view(true, "", text, [], 0, false);
   }
 
-  private convert(reading: string): Conversion {
-    return this.correction.correct(reading, this.converter.convert(reading));
+  private async convert(reading: string): Promise<Conversion> {
+    const conversion = await this.converter.convert(reading);
+    return this.correction.correct(reading, conversion);
   }
 
   private snapshot(handled: boolean): ImeView {
