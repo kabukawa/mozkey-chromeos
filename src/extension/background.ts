@@ -79,6 +79,7 @@ let keyChain: Promise<void> = Promise.resolve();
 let engineStart: Promise<void> | null = null;
 let diagnosticEnabled = false;
 let diagnosticWrite: Promise<void> = Promise.resolve();
+let candidateWindowVisible = false;
 
 void chrome.storage.local.get(["settings", "diagnosticEnabled"]).then((stored) => {
   settings = parseSettings(stored.settings);
@@ -97,18 +98,25 @@ if (ime) {
     if (engineId !== ENGINE_ID) {
       return;
     }
+    void recordLifecycle("onActivate", engineId);
     void ensureEngine().then(() => applyCandidateWindow()).catch(() => undefined);
     void updateModeMenu();
   });
 
   ime.onFocus.addListener((context) => {
     contextId = context.contextID;
+    void recordLifecycle("onFocus", String(context.contextID));
     void ensureEngine().catch(() => undefined);
   });
 
-  ime.onBlur.addListener(() => {
+  ime.onBlur.addListener((blurredId) => {
+    void recordLifecycle("onBlur", String(blurredId));
     contextId = null;
     session.reset();
+  });
+
+  ime.onInputContextUpdate.addListener((context) => {
+    void recordLifecycle("onInputContextUpdate", `${context.contextID} ${context.type ?? ""}`.trim());
   });
 
   ime.onMenuItemActivated.addListener((engineId, name) => {
@@ -145,7 +153,7 @@ if (ime) {
 
   ime.onKeyEvent.addListener((engineId, keyData, requestId) => {
     if (engineId !== ENGINE_ID || contextId === null) {
-      void recordDiagnostic(keyData, false);
+      void recordDiagnostic(keyData, false, contextId === null ? "contextなし" : "別エンジン");
       return false;
     }
     keyChain = keyChain
@@ -160,7 +168,7 @@ if (ime) {
           ctrlKey: keyData.ctrlKey,
           altKey: keyData.altKey,
         });
-        await recordDiagnostic(keyData, view.handled);
+        await recordDiagnostic(keyData, view.handled, view.showCandidates ? "候補表示" : "候補なし");
         if (!view.handled) {
           ime.keyEventHandled(requestId, false);
           return;
@@ -171,6 +179,7 @@ if (ime) {
         ime.keyEventHandled(requestId, true);
       })
       .catch(() => {
+        void recordDiagnostic(keyData, false, "処理失敗");
         ime.keyEventHandled(requestId, false);
       });
     return undefined;
@@ -228,6 +237,10 @@ async function render(view: ImeView): Promise<void> {
     });
   }
   if (view.showCandidates) {
+    if (!candidateWindowVisible) {
+      void recordLifecycle("candidateWindow", "show");
+      candidateWindowVisible = true;
+    }
     await ime.setCandidates({
       contextID: contextId,
       candidates: view.candidates.map((candidate, index) => ({
@@ -257,8 +270,33 @@ async function render(view: ImeView): Promise<void> {
       engineID: ENGINE_ID,
       properties: { visible: false },
     });
+    if (candidateWindowVisible) {
+      void recordLifecycle("candidateWindow", "hide");
+      candidateWindowVisible = false;
+    }
   }
 }
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== "toggle-input-mode") {
+    return;
+  }
+  keyChain = keyChain.then(async () => {
+    const next = session.currentInputMode() === "hiragana" ? "direct" : "hiragana";
+    const view = await session.setInputMode(next);
+    await recordLifecycle("command", next);
+    await render(view);
+    await updateModeMenu();
+  });
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (!isDiagnosticMark(message)) {
+    return;
+  }
+  void recordLifecycle("手順", message.label).then(() => reply({ ok: true }));
+  return true;
+});
 
 async function updateModeMenu(): Promise<void> {
   if (!ime) {
@@ -341,35 +379,68 @@ async function hasOffscreenDocument(): Promise<boolean> {
 
 async function recordDiagnostic(
   keyData: {
-    key: string;
+    key?: string;
     code?: string;
+    keyCode?: number;
     type: "keydown" | "keyup";
     shiftKey?: boolean;
     ctrlKey?: boolean;
     altKey?: boolean;
   },
   handled: boolean,
+  detail: string,
 ): Promise<void> {
   if (!diagnosticEnabled) {
     return;
   }
+  const rawKey = typeof keyData.key === "string" ? keyData.key : "";
   const entry = {
+    kind: "key",
     type: keyData.type,
-    key: keyData.key.length === 1 ? "文字" : keyData.key,
+    key: rawKey.length === 1 ? "文字" : rawKey === "" || rawKey === "\u0000" ? "(なし)" : rawKey,
     code: keyData.code ?? "",
+    keyCode: typeof keyData.keyCode === "number" ? keyData.keyCode : "",
     shiftKey: keyData.shiftKey === true,
     ctrlKey: keyData.ctrlKey === true,
     altKey: keyData.altKey === true,
     mode: session.currentInputMode(),
     handled,
+    detail,
   };
+  await appendDiagnostic(entry);
+}
+
+async function recordLifecycle(event: string, detail: string): Promise<void> {
+  if (!diagnosticEnabled) {
+    return;
+  }
+  await appendDiagnostic({
+    kind: "event",
+    type: event,
+    key: "",
+    code: "",
+    mode: session.currentInputMode(),
+    handled: false,
+    detail,
+  });
+}
+
+async function appendDiagnostic(entry: Record<string, unknown>): Promise<void> {
   diagnosticWrite = diagnosticWrite.then(async () => {
     const stored = await chrome.storage.local.get("keyDiagnostics");
     const previous = Array.isArray(stored.keyDiagnostics) ? stored.keyDiagnostics : [];
-    const next = [...previous, entry].slice(-50);
+    const next = [...previous, entry].slice(-300);
     await chrome.storage.local.set({ keyDiagnostics: next });
   });
   await diagnosticWrite;
+}
+
+function isDiagnosticMark(message: unknown): message is { mozkey: "diagnostic-mark"; label: string } {
+  if (typeof message !== "object" || message === null) {
+    return false;
+  }
+  const record = message as { mozkey?: unknown; label?: unknown };
+  return record.mozkey === "diagnostic-mark" && typeof record.label === "string" && record.label.length > 0;
 }
 
 function parseProfile(value: unknown): ProfileSnapshot | undefined {

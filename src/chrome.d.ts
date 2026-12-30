@@ -23,6 +23,11 @@ declare namespace chrome {
       justification: string;
     }): Promise<void>;
   }
+  namespace commands {
+    const onCommand: {
+      addListener(callback: (command: string) => void): void;
+    };
+  }
   namespace storage {
     const local: {
       get(keys: string | string[]): Promise<Record<string, unknown>>;
@@ -47,7 +52,10 @@ type ImeApi = {
   onFocus: {
     addListener(callback: (context: { contextID: number }) => void): void;
   };
-  onBlur: { addListener(callback: () => void): void };
+  onBlur: { addListener(callback: (contextId: number) => void): void };
+  onInputContextUpdate: {
+    addListener(callback: (context: { contextID: number; type?: string }) => void): void;
+  };
   onReset: { addListener(callback: () => void): void };
   onMenuItemActivated: {
     addListener(callback: (engineId: string, name: string) => void): void;

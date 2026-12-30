@@ -26,8 +26,10 @@
     </form>
     <ul id="dictionary"></ul>
     <h2>キー診断</h2>
-    <p>オンにしている間に Mozkey へ届いたキーを、直近50件まで表示します。文字キーは「文字」とだけ残し、入力した文字は記録しません。</p>
+    <p>オンにしている間に Mozkey へ届いたキーと、フォーカスや候補ウィンドウの変化を、直近300件まで表示します。文字キーは「文字」とだけ残し、入力した文字は記録しません。数字キーも「文字」になりますが、<code>code</code> の <code>Digit1</code> などで区別できます。</p>
     <label><input id="diagnosticEnabled" type="checkbox" /> キー診断をオンにする</label>
+    <label>手順の名前 <input id="diagnostic-step" type="text" maxlength="40" placeholder="例: 漢字キー" /></label>
+    <button id="mark-diagnostics" type="button">手順の区切りを入れる</button>
     <button id="copy-diagnostics" type="button">コピー</button>
     <button id="clear-diagnostics" type="button">消去</button>
     <pre id="diagnostics"></pre>

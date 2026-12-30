@@ -23,28 +23,29 @@ export function modeCommand(
   keyCode?: number,
   direct = false,
 ): ModeCommand | null {
-  if (TOGGLE_KEYS.has(key) || code === "Lang5" || keyCode === 243 || keyCode === 244) {
+  const named = key === "\u0000" ? "" : key;
+  if (TOGGLE_KEYS.has(named) || code === "Lang5" || keyCode === 243 || keyCode === 244) {
     return "toggle";
   }
-  if (code === "Backquote" && (direct || (key !== "`" && key !== "~"))) {
+  if (code === "Backquote" && (direct || (named !== "`" && named !== "~"))) {
     return "toggle";
   }
   if (
-    key === "NonConvert" ||
-    key === "Nonconvert" ||
-    key === "Muhenkan" ||
+    named === "NonConvert" ||
+    named === "Nonconvert" ||
+    named === "Muhenkan" ||
     code === "NonConvert" ||
     keyCode === 29
   ) {
     return "nonconvert";
   }
-  if (DIRECT_KEYS.has(key) || code === "Lang2") {
+  if (DIRECT_KEYS.has(named) || code === "Lang2") {
     return "direct";
   }
-  if (HIRAGANA_KEYS.has(key) || code === "Lang1" || code === "KanaMode") {
+  if (HIRAGANA_KEYS.has(named) || code === "Lang1" || code === "KanaMode") {
     return "hiragana";
   }
-  if (key === "Convert" || key === "Henkan" || code === "Convert" || keyCode === 28) {
+  if (named === "Convert" || named === "Henkan" || code === "Convert" || keyCode === 28) {
     return "convert";
   }
   return null;

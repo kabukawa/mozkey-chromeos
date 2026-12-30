@@ -234,7 +234,7 @@ export class ImeSession {
     if (input.key === "Enter") {
       return this.commitComposition(mode);
     }
-    if (input.key === "Escape") {
+    if (isEscape(input)) {
       this.mode = { kind: "idle" };
       return view(true, "", null, [], 0, false);
     }
@@ -247,7 +247,8 @@ export class ImeSession {
   ): Promise<ImeView> {
     const key = normalizeKey(input);
     if (key === " " || key === "Spacebar" || key === "Tab") {
-      return this.moveCandidate(mode, input.shiftKey && key === "Tab" ? -1 : 1);
+      const backward = input.shiftKey === true && (key === "Tab" || key === " " || key === "Spacebar");
+      return this.moveCandidate(mode, backward ? -1 : 1);
     }
     if (key === "PageDown") {
       return this.moveCandidate(mode, this.settings.candidateWindow.pageSize);
@@ -278,7 +279,7 @@ export class ImeSession {
     if (input.key === "Enter") {
       return this.commitConversion(mode);
     }
-    if (input.key === "Escape") {
+    if (isEscape(input)) {
       this.mode = {
         kind: "composing",
         romaji: { kana: mode.reading, pending: "" },
@@ -389,6 +390,7 @@ export class ImeSession {
       key === "ArrowRight" ||
       key === "Enter" ||
       key === "Escape" ||
+      key === "Esc" ||
       /^[1-9]$/.test(key)
     );
   }
@@ -457,10 +459,17 @@ export class ImeSession {
 }
 
 function isRomajiKey(key: string): boolean {
-  return key.length === 1 && /[a-zA-Z,\.\-]/.test(key);
+  return key.length === 1 && /[a-zA-Z,\.\-\[\]]/.test(key);
+}
+
+function isEscape(input: KeyInput): boolean {
+  return input.key === "Escape" || input.key === "Esc" || input.code === "Escape";
 }
 
 function normalizeKey(input: KeyInput): string {
+  if (input.key === "Esc" || input.key === "Escape" || input.code === "Escape") {
+    return "Escape";
+  }
   if (input.key === "Down" || input.code === "ArrowDown") {
     return "ArrowDown";
   }
