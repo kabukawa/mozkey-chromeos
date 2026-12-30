@@ -77,10 +77,13 @@ let contextId: number | null = null;
 let liveTimer: ReturnType<typeof setTimeout> | null = null;
 let keyChain: Promise<void> = Promise.resolve();
 let engineStart: Promise<void> | null = null;
+let diagnosticEnabled = false;
+let diagnosticWrite: Promise<void> = Promise.resolve();
 
-void chrome.storage.local.get("settings").then((stored) => {
+void chrome.storage.local.get(["settings", "diagnosticEnabled"]).then((stored) => {
   settings = parseSettings(stored.settings);
   session.setSettings(settings);
+  diagnosticEnabled = stored.diagnosticEnabled === true;
 });
 void ensureEngine().catch(() => undefined);
 
@@ -128,8 +131,21 @@ if (ime) {
     }
   });
 
+  ime.onCandidateClicked.addListener((engineId, candidateId) => {
+    if (engineId !== ENGINE_ID || contextId === null) {
+      return;
+    }
+    keyChain = keyChain.then(async () => {
+      const view = await session.clickCandidate(candidateId);
+      if (view.handled) {
+        await render(view);
+      }
+    });
+  });
+
   ime.onKeyEvent.addListener((engineId, keyData, requestId) => {
     if (engineId !== ENGINE_ID || contextId === null) {
+      void recordDiagnostic(keyData, false);
       return false;
     }
     keyChain = keyChain
@@ -138,11 +154,13 @@ if (ime) {
         const view = await session.handleKey({
           key: keyData.key,
           code: keyData.code,
+          keyCode: keyData.keyCode,
           type: keyData.type,
           shiftKey: keyData.shiftKey,
           ctrlKey: keyData.ctrlKey,
           altKey: keyData.altKey,
         });
+        await recordDiagnostic(keyData, view.handled);
         if (!view.handled) {
           ime.keyEventHandled(requestId, false);
           return;
@@ -162,6 +180,9 @@ if (ime) {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") {
     return;
+  }
+  if (changes.diagnosticEnabled) {
+    diagnosticEnabled = changes.diagnosticEnabled.newValue === true;
   }
   if (changes.settings) {
     settings = parseSettings(changes.settings.newValue);
@@ -212,7 +233,7 @@ async function render(view: ImeView): Promise<void> {
       candidates: view.candidates.map((candidate, index) => ({
         candidate,
         id: index,
-        label: String(index + 1),
+        label: String((index % settings.candidateWindow.pageSize) + 1),
       })),
     });
     await ime.setCandidateWindowProperties({
@@ -223,8 +244,13 @@ async function render(view: ImeView): Promise<void> {
         vertical: settings.candidateWindow.vertical,
         pageSize: settings.candidateWindow.pageSize,
         currentCandidateIndex: view.candidateIndex,
+        totalCandidates: view.candidates.length,
         windowPosition: "composition",
       },
+    });
+    await ime.setCursorPosition({
+      contextID: contextId,
+      candidateID: view.candidateIndex,
     });
   } else {
     await ime.setCandidateWindowProperties({
@@ -311,6 +337,39 @@ async function hasOffscreenDocument(): Promise<boolean> {
     contextTypes: ["OFFSCREEN_DOCUMENT"],
   });
   return contexts.length > 0;
+}
+
+async function recordDiagnostic(
+  keyData: {
+    key: string;
+    code?: string;
+    type: "keydown" | "keyup";
+    shiftKey?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+  },
+  handled: boolean,
+): Promise<void> {
+  if (!diagnosticEnabled) {
+    return;
+  }
+  const entry = {
+    type: keyData.type,
+    key: keyData.key.length === 1 ? "文字" : keyData.key,
+    code: keyData.code ?? "",
+    shiftKey: keyData.shiftKey === true,
+    ctrlKey: keyData.ctrlKey === true,
+    altKey: keyData.altKey === true,
+    mode: session.currentInputMode(),
+    handled,
+  };
+  diagnosticWrite = diagnosticWrite.then(async () => {
+    const stored = await chrome.storage.local.get("keyDiagnostics");
+    const previous = Array.isArray(stored.keyDiagnostics) ? stored.keyDiagnostics : [];
+    const next = [...previous, entry].slice(-50);
+    await chrome.storage.local.set({ keyDiagnostics: next });
+  });
+  await diagnosticWrite;
 }
 
 function parseProfile(value: unknown): ProfileSnapshot | undefined {
