@@ -94,6 +94,7 @@ if (ime) {
       return;
     }
     void ensureEngine().then(() => applyCandidateWindow());
+    void updateModeMenu();
   });
 
   ime.onFocus.addListener((context) => {
@@ -104,6 +105,19 @@ if (ime) {
   ime.onBlur.addListener(() => {
     contextId = null;
     session.reset();
+  });
+
+  ime.onMenuItemActivated.addListener((engineId, name) => {
+    if (engineId !== ENGINE_ID) {
+      return;
+    }
+    if (name !== "hiragana" && name !== "direct") {
+      return;
+    }
+    void session.setInputMode(name).then(async (view) => {
+      await render(view);
+      await updateModeMenu();
+    });
   });
 
   ime.onReset.addListener(() => {
@@ -121,6 +135,7 @@ if (ime) {
       .then(async () => {
         const view = await session.handleKey({
           key: keyData.key,
+          code: keyData.code,
           type: keyData.type,
           shiftKey: keyData.shiftKey,
           ctrlKey: keyData.ctrlKey,
@@ -131,6 +146,7 @@ if (ime) {
           return;
         }
         await render(view);
+        await updateModeMenu();
         scheduleLiveConversion();
         ime.keyEventHandled(requestId, true);
       })
@@ -214,6 +230,30 @@ async function render(view: ImeView): Promise<void> {
       properties: { visible: false },
     });
   }
+}
+
+async function updateModeMenu(): Promise<void> {
+  if (!ime) {
+    return;
+  }
+  const mode = session.currentInputMode();
+  await ime.setMenuItems({
+    engineID: ENGINE_ID,
+    items: [
+      {
+        id: "hiragana",
+        label: "ひらがな",
+        style: "radio",
+        checked: mode === "hiragana",
+      },
+      {
+        id: "direct",
+        label: "直接入力",
+        style: "radio",
+        checked: mode === "direct",
+      },
+    ],
+  });
 }
 
 async function applyCandidateWindow(): Promise<void> {

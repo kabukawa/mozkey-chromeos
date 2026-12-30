@@ -69,6 +69,61 @@ test("punctuation commit confirms the composition", async () => {
   assert.equal(view.commit, "てすと。");
 });
 
+test("kanji key toggles hiragana and direct input", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  const toDirect = await session.handleKey({
+    key: "ZenkakuHankaku",
+    code: "Backquote",
+    type: "keydown",
+  });
+  assert.equal(toDirect.handled, true);
+  assert.equal(session.currentInputMode(), "direct");
+  const passed = await session.handleKey({ key: "a", code: "KeyA", type: "keydown" });
+  assert.equal(passed.handled, false);
+  assert.equal(passed.composition, "");
+  const toHiragana = await session.handleKey({
+    key: "KanjiMode",
+    code: "Lang1",
+    type: "keydown",
+  });
+  assert.equal(toHiragana.handled, true);
+  assert.equal(session.currentInputMode(), "hiragana");
+  const composed = await session.handleKey({ key: "a", code: "KeyA", type: "keydown" });
+  assert.equal(composed.composition, "あ");
+});
+
+test("eisu selects direct input and kana selects hiragana", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await session.handleKey({ key: "Alphanumeric", code: "Lang2", type: "keydown" });
+  assert.equal(session.currentInputMode(), "direct");
+  const direct = await session.handleKey({ key: "k", type: "keydown" });
+  assert.equal(direct.handled, false);
+  await session.handleKey({ key: "Hiragana", code: "Lang1", type: "keydown" });
+  assert.equal(session.currentInputMode(), "hiragana");
+  const hiragana = await session.handleKey({ key: "k", type: "keydown" });
+  assert.equal(hiragana.handled, true);
+  assert.equal(hiragana.composition, "k");
+});
+
+test("muhenkan commits kana and henkan converts", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await typeKeys(session, "tesuto");
+  const kana = await session.handleKey({ key: "NonConvert", code: "NonConvert", type: "keydown" });
+  assert.equal(kana.commit, "てすと");
+  await typeKeys(session, "watashihanihongowohanasu");
+  const converted = await session.handleKey({ key: "Convert", code: "Convert", type: "keydown" });
+  assert.equal(converted.composition, "私は日本語を話す");
+});
+
 test("live conversion replaces the composition after the delay hook", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,

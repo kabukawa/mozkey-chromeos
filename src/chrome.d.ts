@@ -49,12 +49,29 @@ type ImeApi = {
   };
   onBlur: { addListener(callback: () => void): void };
   onReset: { addListener(callback: () => void): void };
+  onMenuItemActivated: {
+    addListener(callback: (engineId: string, name: string) => void): void;
+  };
+  setMenuItems(parameters: {
+    engineID: string;
+    items: Array<{
+      id: string;
+      label: string;
+      style?: "radio";
+      checked?: boolean;
+    }>;
+  }): Promise<void>;
+  updateMenuItems(parameters: {
+    engineID: string;
+    items: Array<{ id: string; checked?: boolean }>;
+  }): Promise<void>;
   onKeyEvent: {
     addListener(
       callback: (
         engineId: string,
         keyData: {
           key: string;
+          code?: string;
           type: "keydown" | "keyup";
           shiftKey?: boolean;
           ctrlKey?: boolean;

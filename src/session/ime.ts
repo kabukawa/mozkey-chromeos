@@ -8,9 +8,13 @@ import {
   type RomajiState,
 } from "./romaji.ts";
 import type { ImeSettings } from "./settings.ts";
+import { modeCommand } from "./mode_keys.ts";
+
+export type InputMode = "hiragana" | "direct";
 
 export type KeyInput = {
   readonly key: string;
+  readonly code?: string;
   readonly type: "keydown" | "keyup";
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -39,6 +43,7 @@ type Mode =
 
 export class ImeSession {
   private mode: Mode = { kind: "idle" };
+  private inputMode: InputMode = "hiragana";
 
   private readonly converter: Converter;
   private settings: ImeSettings;
@@ -58,9 +63,22 @@ export class ImeSession {
     this.settings = settings;
   }
 
+  currentInputMode(): InputMode {
+    return this.inputMode;
+  }
+
   reset(): ImeView {
     this.mode = { kind: "idle" };
     return view(false, "", null, [], 0, false);
+  }
+
+  async setInputMode(next: InputMode): Promise<ImeView> {
+    if (next === this.inputMode && this.mode.kind === "idle") {
+      return this.snapshot(true);
+    }
+    const commit = await this.commitPending();
+    this.inputMode = next;
+    return view(true, "", commit, [], 0, false);
   }
 
   async handleKey(input: KeyInput): Promise<ImeView> {
@@ -68,6 +86,13 @@ export class ImeSession {
       return this.snapshot(false);
     }
     if (input.ctrlKey || input.altKey) {
+      return this.snapshot(false);
+    }
+    const command = modeCommand(input.key, input.code);
+    if (command) {
+      return this.onModeKey(command);
+    }
+    if (this.inputMode === "direct") {
       return this.snapshot(false);
     }
     switch (this.mode.kind) {
@@ -84,8 +109,62 @@ export class ImeSession {
     }
   }
 
+  private async onModeKey(command: "toggle" | "direct" | "hiragana" | "convert" | "nonconvert"): Promise<ImeView> {
+    switch (command) {
+      case "toggle":
+        return this.setInputMode(this.inputMode === "hiragana" ? "direct" : "hiragana");
+      case "direct":
+        return this.setInputMode("direct");
+      case "hiragana":
+        return this.setInputMode("hiragana");
+      case "nonconvert":
+        if (this.mode.kind === "idle") {
+          return this.setInputMode("direct");
+        }
+        return this.commitWithoutConversion();
+      case "convert":
+        if (this.inputMode === "direct") {
+          return this.setInputMode("hiragana");
+        }
+        if (this.mode.kind === "composing") {
+          return this.startConversion(this.mode);
+        }
+        return this.snapshot(false);
+      default: {
+        const exhaustive: never = command;
+        return exhaustive;
+      }
+    }
+  }
+
+  private async commitWithoutConversion(): Promise<ImeView> {
+    if (this.mode.kind === "composing") {
+      const reading = flushRomaji(this.mode.romaji).kana;
+      this.mode = { kind: "idle" };
+      return view(true, "", reading, [], 0, false);
+    }
+    if (this.mode.kind === "converting") {
+      const reading = this.mode.reading;
+      this.mode = { kind: "idle" };
+      return view(true, "", reading, [], 0, false);
+    }
+    return this.snapshot(true);
+  }
+
+  private async commitPending(): Promise<string | null> {
+    if (this.mode.kind === "composing") {
+      const committed = await this.commitComposition(this.mode);
+      return committed.commit;
+    }
+    if (this.mode.kind === "converting") {
+      const committed = await this.commitConversion(this.mode);
+      return committed.commit;
+    }
+    return null;
+  }
+
   async applyLiveConversion(): Promise<ImeView> {
-    if (this.mode.kind !== "composing" || !this.settings.liveConversion) {
+    if (this.inputMode !== "hiragana" || this.mode.kind !== "composing" || !this.settings.liveConversion) {
       return this.snapshot(false);
     }
     const reading = flushRomaji(this.mode.romaji).kana;
@@ -129,7 +208,7 @@ export class ImeSession {
           : { kind: "composing", romaji: { kana: next, pending: "" }, live: null };
       return this.snapshot(true);
     }
-    if (input.key === " " || input.key === "Spacebar" || input.key === "Convert") {
+    if (input.key === " " || input.key === "Spacebar") {
       return this.startConversion(mode);
     }
     if (input.key === "Enter") {
