@@ -18,7 +18,7 @@ AI 補正（Zenz / nagamochi）は入っていません。
 
 ## ChromeOS Flex への入れ方
 
-1. [Releases](https://github.com/kabukawa/mozkey-chromeos/releases) から `mozkey-chromeos-v0.1.1.zip` をダウンロードする
+1. [Releases](https://github.com/kabukawa/mozkey-chromeos/releases) から `mozkey-chromeos-v0.1.2.zip` をダウンロードする
 2. zip を展開する
 3. Chrome で `chrome://extensions` を開く
 4. デベロッパーモードをオンにする
@@ -36,6 +36,8 @@ AI 補正（Zenz / nagamochi）は入っていません。
 漢字キー（半角/全角）は、ChromeOS では標準の日本語入力と日本語キーボードを切り替えるキーです。標準の日本語入力が残っていると、漢字キーはそちらを選びます。Mozkey だけにしても、この環境では実機のキーが `onKeyEvent` に届くかをまだ測れていません。届いた場合の切り替えは入れてあります。届かない場合は、入力方法メニューの「ひらがな」「直接入力」で切り替えます。
 
 更新するときは、新しい zip を同じフォルダに上書き展開し、`chrome://extensions` で Mozkey の再読み込みを押します。同じフォルダのままなら拡張機能の ID は変わりません。この環境で再読み込みしたあと、ユーザー辞書と学習用のプロファイルは `chrome.storage.local` に残っていました。フォルダを消して別の場所に入れ直すと、ID が変わり、保存した辞書と学習は引き継がれません。
+
+v0.1.1 では、再読み込みの直後に `Only a single offscreen document may be created` と出て、拡張を読み込めないことがありました。v0.1.2 で直しています。それでもエラーが出たら、もう一度再読み込みしてください。まだ読めない場合は、拡張を削除して同じフォルダから入れ直します。削除して入れ直すと、ユーザー辞書と学習が消えることがあります。同じフォルダの再読み込みでは、この環境では残っていました。
 
 ## 使い方
 
