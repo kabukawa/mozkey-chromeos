@@ -24,6 +24,7 @@ declare namespace chrome {
     }): Promise<void>;
   }
   namespace commands {
+    function getAll(): Promise<Array<{ name?: string; shortcut?: string; description?: string }>>;
     const onCommand: {
       addListener(callback: (command: string) => void): void;
     };

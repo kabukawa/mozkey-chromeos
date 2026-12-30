@@ -8,6 +8,9 @@
   <body>
     <h1>Mozkey 設定</h1>
     <p>この拡張は非公式です。変換は端末内の WebAssembly で行い、サーバーには送りません。</p>
+    <h2>入力の切り替え</h2>
+    <p id="shortcut-status">ショートカットを確認しています</p>
+    <p>ショートカットは <code>chrome://extensions/shortcuts</code> で設定します。アドレスバーにこの URL を入れて開き、「ひらがな入力と直接入力を切り替える」の欄でキーを押してください。Ctrl か Alt を含む組み合わせが必要です。</p>
     <form id="settings">
       <label><input id="liveConversion" type="checkbox" /> ライブ変換</label>
       <label>待機時間 (ms) <input id="liveDelayMs" type="number" min="0" max="3000" /></label>

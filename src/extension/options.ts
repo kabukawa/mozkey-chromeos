@@ -204,5 +204,17 @@ function formatDiagnostic(value: unknown): string {
     .join(" ");
 }
 
+async function loadShortcut(): Promise<void> {
+  const target = document.querySelector("#shortcut-status");
+  if (!target) {
+    return;
+  }
+  const commands = await chrome.commands.getAll();
+  const toggle = commands.find((command) => command.name === "toggle-input-mode");
+  const shortcut = toggle?.shortcut?.trim() ?? "";
+  target.textContent = shortcut.length > 0 ? `現在のショートカット: ${shortcut}` : "ショートカットは未設定です";
+}
+
 void load();
 void loadDiagnostics();
+void loadShortcut();

@@ -53,6 +53,9 @@ try {
   const concurrent = await concurrentStart(browser, reloaded.id);
   report("concurrent", concurrent);
 
+  const shortcut = await assignShortcut(browser, reloaded.id);
+  report("shortcut", shortcut);
+
   browser.close();
 } finally {
   child.kill("SIGTERM");
@@ -132,6 +135,114 @@ async function concurrentStart(browser, extensionId) {
   watched.close();
   if (result.result?.value?.some((status) => status !== "fulfilled")) {
     throw new Error(`concurrent start rejected: ${JSON.stringify(result.result?.value)}`);
+  }
+  return checked;
+}
+
+async function assignShortcut(browser, extensionId) {
+  const watched = await watchWorker(extensionId);
+  const shortcuts = await send(browser, "Target.createTarget", {
+    url: "chrome://extensions/shortcuts",
+  });
+  await delay(1200);
+  const pageTarget = (await listTargets()).find((target) => target.id === shortcuts.targetId);
+  if (!pageTarget?.webSocketDebuggerUrl) {
+    throw new Error("shortcuts page not found");
+  }
+  const page = await openSocket(pageTarget.webSocketDebuggerUrl);
+  const probe = await send(browser, "Target.createTarget", {
+    url: `chrome-extension://${extensionId}/extension/options.html`,
+  });
+  await delay(600);
+  const probeTarget = (await listTargets()).find((target) => target.id === probe.targetId);
+  const probePage = await openSocket(probeTarget.webSocketDebuggerUrl);
+  const inactive = await send(probePage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.runtime.sendMessage({ mozkey: "refresh-ime-ui" })`,
+  });
+  probePage.close();
+  if (inactive.result?.value?.ok !== true) {
+    page.close();
+    watched.close();
+    throw new Error(`inactive IME refresh failed: ${JSON.stringify(inactive.result?.value ?? inactive)}`);
+  }
+  const assigned = await send(page, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      chrome.developerPrivate.updateExtensionCommand({
+        extensionId: ${JSON.stringify(extensionId)},
+        commandName: "toggle-input-mode",
+        keybinding: "Ctrl+Shift+Y",
+      }, () => resolve(chrome.runtime.lastError ? chrome.runtime.lastError.message : "assigned"));
+    })`,
+  });
+  if (assigned.result?.value !== "assigned") {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut assign failed: ${JSON.stringify(assigned.result?.value ?? assigned)}`);
+  }
+  const commands = await send(watched.sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: "chrome.commands.getAll()",
+  });
+  const shortcut = (commands.result?.value ?? []).find((command) => command.name === "toggle-input-mode")?.shortcut ?? "";
+  if (shortcut !== "Ctrl+Shift+Y") {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut was not stored: ${JSON.stringify(commands.result?.value)}`);
+  }
+  const runtimeErrors = await send(page, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      chrome.developerPrivate.getExtensionsInfo({}, (list) => {
+        const ext = list.find((item) => item.id === ${JSON.stringify(extensionId)});
+        resolve((ext?.runtimeErrors ?? []).map((error) => error.message ?? String(error)));
+      });
+    })`,
+  });
+  if ((runtimeErrors.result?.value ?? []).length > 0) {
+    page.close();
+    watched.close();
+    throw new Error(`shortcut assignment left extension errors: ${JSON.stringify(runtimeErrors.result?.value)}`);
+  }
+  const options = await send(browser, "Target.createTarget", {
+    url: `chrome-extension://${extensionId}/extension/options.html`,
+  });
+  await delay(600);
+  const optionsTarget = (await listTargets()).find((target) => target.id === options.targetId);
+  const optionsPage = await openSocket(optionsTarget.webSocketDebuggerUrl);
+  const toggled = await send(optionsPage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.runtime.sendMessage({ mozkey: "toggle-input-mode" })`,
+  });
+  const shown = await send(optionsPage, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `new Promise((resolve) => {
+      const started = Date.now();
+      const tick = () => {
+        const text = document.querySelector("#shortcut-status")?.textContent ?? "";
+        if (text.includes("Ctrl+Shift+Y") || Date.now() - started > 3000) resolve(text);
+        else setTimeout(tick, 50);
+      };
+      tick();
+    })`,
+  });
+  optionsPage.close();
+  page.close();
+  await delay(500);
+  const checked = await engineCheck(browser, extensionId, watched.errors);
+  watched.close();
+  if (toggled.result?.value?.ok !== true) {
+    throw new Error(`toggle command failed: ${JSON.stringify(toggled.result?.value ?? toggled)}`);
+  }
+  if (!String(shown.result?.value ?? "").includes("Ctrl+Shift+Y")) {
+    throw new Error(`options page did not show the shortcut: ${JSON.stringify(shown.result?.value)}`);
   }
   return checked;
 }

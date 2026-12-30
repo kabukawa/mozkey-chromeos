@@ -23,7 +23,7 @@
   "commands": {
     "toggle-input-mode": {
       "suggested_key": {
-        "default": "Ctrl+Shift+M"
+        "default": "Ctrl+Shift+Y"
       },
       "description": "ひらがな入力と直接入力を切り替える"
     }
