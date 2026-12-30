@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, cpSync } from "node:fs";
+import { mkdtempSync, rmSync, cpSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
@@ -35,18 +35,23 @@ try {
   const browser = await openSocket(version.webSocketDebuggerUrl);
 
   const fresh = await loadAndCheck(browser, unpacked, "fresh load");
-  report("a", fresh);
+  report("fresh", fresh);
 
+  const previous = await downloadPreviousRelease();
+  rmSync(unpacked, { recursive: true, force: true });
+  cpSync(previous, unpacked, { recursive: true });
+  const previousLoad = await send(browser, "Extensions.loadUnpacked", { path: unpacked });
+  await delay(1200);
   rmSync(unpacked, { recursive: true, force: true });
   cpSync(dist, unpacked, { recursive: true });
-  const reloaded = await loadAndCheck(browser, unpacked, "overwrite reload", fresh.id);
-  report("b", reloaded);
+  const reloaded = await loadAndCheck(browser, unpacked, "previous release overwrite", previousLoad.id);
+  report("upgrade", reloaded);
 
-  const restarted = await restartWorker(browser, fresh.id);
-  report("c", restarted);
+  const restarted = await restartWorker(browser, reloaded.id);
+  report("restart", restarted);
 
-  const concurrent = await concurrentStart(browser, fresh.id);
-  report("d", concurrent);
+  const concurrent = await concurrentStart(browser, reloaded.id);
+  report("concurrent", concurrent);
 
   browser.close();
 } finally {
@@ -75,7 +80,7 @@ async function loadAndCheck(browser, path, label, expectedId) {
   const watched = await watchWorker(id);
   await delay(1500);
   const checked = await engineCheck(browser, id, watched.errors);
-  watched.sw.close();
+  watched.close();
   return { id, ...checked };
 }
 
@@ -102,7 +107,7 @@ async function restartWorker(browser, extensionId) {
   const watched = await watchWorker(extensionId);
   await delay(800);
   const checked = await engineCheck(browser, extensionId, watched.errors);
-  watched.sw.close();
+  watched.close();
   return checked;
 }
 
@@ -124,7 +129,7 @@ async function concurrentStart(browser, extensionId) {
   });
   await delay(1500);
   const checked = await engineCheck(browser, extensionId, watched.errors);
-  watched.sw.close();
+  watched.close();
   if (result.result?.value?.some((status) => status !== "fulfilled")) {
     throw new Error(`concurrent start rejected: ${JSON.stringify(result.result?.value)}`);
   }
@@ -173,10 +178,46 @@ async function engineCheck(browser, extensionId, errors) {
   });
   sw.close();
   return {
-    errors: errors.filter((message) => String(message).includes("offscreen document")),
+    errors,
     ready: ready.result?.value === true,
     text: converted.result?.value ?? "",
   };
+}
+
+async function downloadPreviousRelease() {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "mozkey-chromeos-verify",
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  const response = await fetch(
+    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/latest",
+    { headers },
+  );
+  if (!response.ok) {
+    throw new Error(`previous release lookup failed: ${response.status}`);
+  }
+  const release = await response.json();
+  const asset = (release.assets ?? []).find((item) => String(item.name).endsWith(".zip"));
+  if (!asset?.browser_download_url) {
+    throw new Error("previous release zip is missing");
+  }
+  const zipResponse = await fetch(asset.browser_download_url);
+  if (!zipResponse.ok) {
+    throw new Error(`previous release download failed: ${zipResponse.status}`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "mozkey-previous-"));
+  const zipPath = join(dir, "previous.zip");
+  writeFileSync(zipPath, Buffer.from(await zipResponse.arrayBuffer()));
+  const unpackedPrevious = join(dir, "unpacked");
+  const unzip = spawnSync("unzip", ["-q", zipPath, "-d", unpackedPrevious], { encoding: "utf8" });
+  if (unzip.status !== 0) {
+    throw new Error(`previous release unzip failed: ${unzip.stderr}`);
+  }
+  console.log("previous release", release.tag_name);
+  return unpackedPrevious;
 }
 
 async function watchWorker(extensionId) {
@@ -194,9 +235,28 @@ async function watchWorker(extensionId) {
 
 async function attachWorker(extensionId) {
   const worker = await waitForWorker(extensionId);
-  const sw = await openSocket(worker.webSocketDebuggerUrl);
   const errors = [];
-  sw.addEventListener("message", (event) => {
+  const sockets = [];
+  const sw = await attachTarget(worker.webSocketDebuggerUrl, errors);
+  sockets.push(sw);
+  const engine = await waitForEngine(extensionId).catch(() => null);
+  if (engine?.webSocketDebuggerUrl) {
+    sockets.push(await attachTarget(engine.webSocketDebuggerUrl, errors));
+  }
+  return {
+    sw,
+    errors,
+    close() {
+      for (const socket of sockets) {
+        socket.close();
+      }
+    },
+  };
+}
+
+async function attachTarget(url, errors) {
+  const socket = await openSocket(url);
+  socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data.toString());
     if (message.method === "Runtime.exceptionThrown") {
       errors.push(
@@ -205,9 +265,12 @@ async function attachWorker(extensionId) {
           "exception",
       );
     }
+    if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
+      errors.push(message.params.args.map((arg) => arg.value ?? arg.description ?? "").join(" "));
+    }
   });
-  await send(sw, "Runtime.enable", {});
-  return { sw, errors };
+  await send(socket, "Runtime.enable", {});
+  return socket;
 }
 
 function openSocket(url) {

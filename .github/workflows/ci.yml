@@ -15,7 +15,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y ninja-build unzip
           curl -fsSL --retry 5 --retry-delay 4 --retry-all-errors -o /tmp/bazelisk https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
           chmod +x /tmp/bazelisk
           sudo mv /tmp/bazelisk /usr/local/bin/bazel
@@ -40,4 +40,4 @@ jobs:
           npm run build
           npm test
           CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-extension.mjs
-          CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-offscreen.mjs
+          GITHUB_TOKEN=${{ github.token }} CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-offscreen.mjs
