@@ -1,9 +1,8 @@
 import type { Conversion, Converter, ProfileSnapshot, UserDictionaryEntry } from "../engine/types.ts";
 import { ImeSession, type ImeView } from "../session/ime.ts";
 import { defaultSettings, parseSettings, type ImeSettings } from "../session/settings.ts";
+import { engineAfterDeactivate, isMozkeyEngine, modeForEngine } from "./engines.ts";
 import { ImeSurface } from "./ime_surface.ts";
-
-const ENGINE_ID = "mozkey";
 
 class RemoteConverter implements Converter {
   private restored = false;
@@ -118,7 +117,7 @@ const surface = new ImeSurface({
     );
     await ignoreInactive(() =>
       ime.setCandidateWindowProperties({
-        engineID: ENGINE_ID,
+        engineID: activeEngineId ?? "",
         properties: {
           visible: true,
           cursorVisible: settings.candidateWindow.cursorVisible,
@@ -143,7 +142,7 @@ const surface = new ImeSurface({
     }
     await ignoreInactive(() =>
       ime.setCandidateWindowProperties({
-        engineID: ENGINE_ID,
+        engineID: activeEngineId ?? "",
         properties: { visible: false },
       }),
     );
@@ -167,13 +166,27 @@ chrome.runtime.onInstalled.addListener(() => {
 
 if (ime) {
   ime.onActivate.addListener((engineId) => {
-    if (engineId !== ENGINE_ID) {
+    const mode = modeForEngine(engineId);
+    if (mode === null) {
       return;
     }
     activeEngineId = engineId;
     void recordLifecycle("onActivate", engineId);
-    void ensureEngine().then(() => applyCandidateWindow()).catch(() => undefined);
-    void updateModeMenu().catch(() => undefined);
+    keyChain = keyChain.then(async () => {
+      if (activeEngineId !== engineId) {
+        return;
+      }
+      surface.cancelLiveConversion();
+      session.reset();
+      await surface.dismiss();
+      await ensureEngine();
+      if (activeEngineId !== engineId) {
+        return;
+      }
+      await session.setInputMode(mode);
+      await applyCandidateWindow();
+      await updateModeMenu();
+    }).catch(() => undefined);
   });
 
   ime.onFocus.addListener((context) => {
@@ -191,14 +204,18 @@ if (ime) {
   });
 
   ime.onDeactivated.addListener((engineId) => {
-    if (engineId !== ENGINE_ID) {
+    if (!isMozkeyEngine(engineId)) {
       return;
     }
-    activeEngineId = null;
     void recordLifecycle("onDeactivated", engineId);
     keyChain = keyChain.then(async () => {
+      if (activeEngineId !== engineId) {
+        activeEngineId = engineAfterDeactivate(activeEngineId, engineId);
+        return;
+      }
       session.reset();
       await surface.dismiss();
+      activeEngineId = engineAfterDeactivate(activeEngineId, engineId);
     }).catch(() => undefined);
   });
 
@@ -207,7 +224,7 @@ if (ime) {
   });
 
   ime.onMenuItemActivated.addListener((engineId, name) => {
-    if (engineId !== ENGINE_ID) {
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId) {
       return;
     }
     if (name !== "hiragana" && name !== "direct") {
@@ -223,7 +240,7 @@ if (ime) {
   });
 
   ime.onReset.addListener(() => {
-    void recordLifecycle("onReset", ENGINE_ID);
+    void recordLifecycle("onReset", activeEngineId ?? "");
     keyChain = keyChain.then(async () => {
       session.reset();
       await surface.dismiss();
@@ -231,7 +248,7 @@ if (ime) {
   });
 
   ime.onCandidateClicked.addListener((engineId, candidateId) => {
-    if (engineId !== ENGINE_ID || surface.currentContext() === null) {
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId || surface.currentContext() === null) {
       return;
     }
     keyChain = keyChain.then(async () => {
@@ -243,7 +260,7 @@ if (ime) {
   });
 
   ime.onKeyEvent.addListener((engineId, keyData, requestId) => {
-    if (engineId !== ENGINE_ID || surface.currentContext() === null) {
+    if (!isMozkeyEngine(engineId) || engineId !== activeEngineId || surface.currentContext() === null) {
       void recordDiagnostic(keyData, false, surface.currentContext() === null ? "contextなし" : "別エンジン");
       return false;
     }
@@ -367,7 +384,7 @@ async function updateModeMenu(): Promise<void> {
   }
   const mode = session.currentInputMode();
   await ignoreInactive(() => ime.setMenuItems({
-    engineID: ENGINE_ID,
+    engineID: activeEngineId ?? "",
     items: [
       {
         id: "hiragana",
@@ -391,7 +408,7 @@ async function applyCandidateWindow(): Promise<void> {
   }
   await ignoreInactive(() =>
     ime.setCandidateWindowProperties({
-      engineID: ENGINE_ID,
+      engineID: activeEngineId ?? "",
       properties: {
         vertical: settings.candidateWindow.vertical,
         pageSize: settings.candidateWindow.pageSize,
@@ -513,7 +530,7 @@ async function appendDiagnostic(entry: Record<string, unknown>): Promise<void> {
 }
 
 function engineIsActive(): boolean {
-  return activeEngineId === ENGINE_ID;
+  return activeEngineId !== null && isMozkeyEngine(activeEngineId);
 }
 
 function isRefreshRequest(message: unknown): message is { mozkey: "refresh-ime-ui" } {

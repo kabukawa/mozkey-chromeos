@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, cpSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ const port = 9223;
 const profile = mkdtempSync(join(tmpdir(), "mozkey-offscreen-"));
 const unpacked = mkdtempSync(join(tmpdir(), "mozkey-unpacked-"));
 cpSync(dist, unpacked, { recursive: true });
+assertTwoEngines(dist);
 
 const child = spawn(
   chrome,
@@ -42,10 +43,12 @@ try {
   cpSync(previous, unpacked, { recursive: true });
   const previousLoad = await send(browser, "Extensions.loadUnpacked", { path: unpacked });
   await delay(1200);
+  const saved = await seedPreviousState(previousLoad.id);
   rmSync(unpacked, { recursive: true, force: true });
   cpSync(dist, unpacked, { recursive: true });
   const reloaded = await loadAndCheck(browser, unpacked, "previous release overwrite", previousLoad.id);
   report("upgrade", reloaded);
+  await assertStoredState(reloaded.id, saved);
 
   const restarted = await restartWorker(browser, reloaded.id);
   report("restart", restarted);
@@ -62,6 +65,88 @@ try {
   await delay(400);
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   rmSync(unpacked, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+function assertTwoEngines(rootDir) {
+  const manifest = JSON.parse(readFileSync(join(rootDir, "manifest.json"), "utf8"));
+  const components = manifest.input_components ?? [];
+  const ids = components.map((component) => component.id);
+  if (ids.join(",") !== "mozkey_hiragana,mozkey_direct") {
+    throw new Error(`expected two Mozkey engines, got ${JSON.stringify(ids)}`);
+  }
+  for (const component of components) {
+    if (component.language !== "ja" || JSON.stringify(component.layouts) !== JSON.stringify(["jp"])) {
+      throw new Error(`engine layout is not ja/jp: ${JSON.stringify(component)}`);
+    }
+  }
+}
+
+async function seedPreviousState(extensionId) {
+  const worker = await waitForWorker(extensionId);
+  const sw = await openSocket(worker.webSocketDebuggerUrl);
+  const saved = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async () => {
+      await chrome.runtime.sendMessage({ mozkey: "engine", op: "ready" });
+      await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "replaceUserDictionary",
+        entries: [{ reading: "もずきー", word: "Mozkey辞書" }],
+      });
+      await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "commit",
+        reading: "にほん",
+        choices: [0],
+      });
+      const profile = await chrome.runtime.sendMessage({ mozkey: "engine", op: "exportProfile" });
+      const userDictionary = [{ reading: "もずきー", word: "Mozkey辞書" }];
+      await chrome.storage.local.set({ profile, userDictionary });
+      return { profile, userDictionary };
+    })()`,
+  });
+  sw.close();
+  if (!saved.result?.value?.profile || !saved.result?.value?.userDictionary) {
+    throw new Error(`could not seed previous release state: ${JSON.stringify(saved.result?.value ?? saved)}`);
+  }
+  return saved.result.value;
+}
+
+async function assertStoredState(extensionId, saved) {
+  const worker = await waitForWorker(extensionId);
+  const sw = await openSocket(worker.webSocketDebuggerUrl);
+  const stored = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `chrome.storage.local.get(["profile", "userDictionary"])`,
+  });
+  const value = stored.result?.value ?? {};
+  if (JSON.stringify(value.userDictionary) !== JSON.stringify(saved.userDictionary)) {
+    sw.close();
+    throw new Error(`user dictionary was not kept: ${JSON.stringify(value.userDictionary)}`);
+  }
+  if (!saved.profile?.files || !value.profile || typeof value.profile !== "object" || !value.profile.files) {
+    sw.close();
+    throw new Error("learning profile was not kept");
+  }
+  const converted = await send(sw, "Runtime.evaluate", {
+    awaitPromise: true,
+    returnByValue: true,
+    expression: `(async () => {
+      const result = await chrome.runtime.sendMessage({
+        mozkey: "engine",
+        op: "convert",
+        reading: "もずきー",
+      });
+      return (result?.segments ?? []).flatMap((segment) => (segment.candidates ?? []).map((candidate) => candidate.value));
+    })()`,
+  });
+  sw.close();
+  if (!(converted.result?.value ?? []).includes("Mozkey辞書")) {
+    throw new Error(`kept dictionary was not used: ${JSON.stringify(converted.result?.value)}`);
+  }
+  console.log("upgrade storage ok");
 }
 
 function report(name, result) {
@@ -304,7 +389,7 @@ async function downloadPreviousRelease() {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   }
   const response = await fetch(
-    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/latest",
+    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/tags/v0.1.4",
     { headers },
   );
   if (!response.ok) {

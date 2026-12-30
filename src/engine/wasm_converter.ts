@@ -33,6 +33,7 @@ const PROFILE_FILES = [
   "cform.db",
   ".history.db",
   "user_dictionary.db",
+  ".encrypt_key.db",
 ] as const;
 
 export async function loadWasmConverter(options: {
@@ -51,7 +52,7 @@ export async function loadWasmConverter(options: {
   if (!ok) {
     throw new Error("mozkey engine initialization failed");
   }
-  const converter = new WasmConverter(module);
+  const converter = new WasmConverter(module, options.dictionary);
   if (options.profile) {
     converter.importProfile(options.profile);
   }
@@ -60,9 +61,11 @@ export async function loadWasmConverter(options: {
 
 class WasmConverter implements Converter {
   private readonly module: MozkeyModule;
+  private readonly dictionary: Uint8Array;
 
-  constructor(module: MozkeyModule) {
+  constructor(module: MozkeyModule, dictionary: Uint8Array) {
     this.module = module;
+    this.dictionary = dictionary;
   }
 
   convert(reading: string): Conversion {
@@ -112,7 +115,17 @@ class WasmConverter implements Converter {
       }
       this.module.FS.writeFile(`/tmp/${name}`, base64ToBytes(encoded));
     }
-    this.module._mozkey_reload();
+    this.reinitialize();
+  }
+
+  private reinitialize(): void {
+    const dictPtr = this.module._malloc(this.dictionary.byteLength);
+    this.module.HEAPU8.set(this.dictionary, dictPtr);
+    const ok = this.module._mozkey_init(dictPtr, this.dictionary.byteLength);
+    this.module._free(dictPtr);
+    if (!ok) {
+      throw new Error("mozkey engine initialization failed");
+    }
   }
 
   private alloc(text: string): number {

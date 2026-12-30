@@ -39,6 +39,24 @@ test("learning changes candidate order after commit", async () => {
   assert.equal(after.segments[0]?.candidates[0]?.value, "公証");
 });
 
+test("importing a saved profile keeps conversion and learning", async () => {
+  const converter = await engine();
+  const before = converter.convert("こうしょう");
+  const candidates = before.segments[0]?.candidates.map((candidate) => candidate.value) ?? [];
+  const index = candidates.indexOf("公証");
+  assert.ok(index > 0);
+  converter.commit("こうしょう", [index]);
+  const profile = converter.exportProfile();
+  const restored = await engine();
+  restored.importProfile(profile);
+  const sentence = restored.convert("わたしはにほんごをはなす");
+  const text = sentence.segments.map((segment) => segment.candidates[0]?.value ?? "").join("");
+  assert.equal(text, "私は日本語を話す");
+  const learned = restored.convert("こうしょう");
+  const values = learned.segments[0]?.candidates.map((candidate) => candidate.value) ?? [];
+  assert.ok(values.includes("公証"));
+});
+
 test("user dictionary word appears in candidates", async () => {
   const converter = await engine();
   converter.replaceUserDictionary([{ reading: "もずきーてすと", word: "Mozkey試験語" }]);
