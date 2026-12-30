@@ -124,6 +124,63 @@ test("muhenkan commits kana and henkan converts", async () => {
   assert.equal(converted.composition, "私は日本語を話す");
 });
 
+test("kanji key turns hiragana back on from direct input", async () => {
+  const session = new ImeSession(new FakeConverter(), {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await session.handleKey({ key: "ZenkakuHankaku", code: "Backquote", type: "keydown" });
+  assert.equal(session.currentInputMode(), "direct");
+  const on = await session.handleKey({ key: "`", code: "Backquote", type: "keydown" });
+  assert.equal(on.handled, true);
+  assert.equal(session.currentInputMode(), "hiragana");
+});
+
+test("candidate window keys move, choose, and stay inside the IME", async () => {
+  const converter = new FakeConverter();
+  converter.convert = (reading: string) => ({
+    segments: [
+      {
+        reading,
+        candidates: [
+          { value: "候補1" },
+          { value: "候補2" },
+          { value: "候補3" },
+          { value: "候補4" },
+        ],
+      },
+    ],
+  });
+  const session = new ImeSession(converter, {
+    ...defaultSettings,
+    liveConversion: false,
+    candidateWindow: { vertical: true, pageSize: 3, cursorVisible: true },
+  });
+  await typeKeys(session, "kouho");
+  await session.handleKey({ key: " ", type: "keydown" });
+  const down = await session.handleKey({ key: "ArrowDown", code: "ArrowDown", type: "keydown" });
+  assert.equal(down.handled, true);
+  assert.equal(down.candidateIndex, 1);
+  assert.equal(down.candidates[1], "候補2");
+  const tab = await session.handleKey({ key: "Tab", code: "Tab", type: "keydown" });
+  assert.equal(tab.candidateIndex, 2);
+  const page = await session.handleKey({ key: "PageDown", code: "PageDown", type: "keydown" });
+  assert.equal(page.candidateIndex, 1);
+  const up = await session.handleKey({ key: "Up", code: "ArrowUp", type: "keydown" });
+  assert.equal(up.candidateIndex, 0);
+  const chosen = await session.handleKey({ key: "2", code: "Digit2", type: "keydown" });
+  assert.equal(chosen.handled, true);
+  assert.equal(chosen.commit, "候補2");
+  const clicked = new ImeSession(converter, {
+    ...defaultSettings,
+    liveConversion: false,
+  });
+  await typeKeys(clicked, "kouho");
+  await clicked.handleKey({ key: " ", type: "keydown" });
+  const click = await clicked.clickCandidate(2);
+  assert.equal(click.commit, "候補3");
+});
+
 test("live conversion replaces the composition after the delay hook", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,

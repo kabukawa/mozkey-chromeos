@@ -25,6 +25,12 @@
       <button type="submit">追加</button>
     </form>
     <ul id="dictionary"></ul>
+    <h2>キー診断</h2>
+    <p>オンにしている間に Mozkey へ届いたキーを、直近50件まで表示します。文字キーは「文字」とだけ残し、入力した文字は記録しません。</p>
+    <label><input id="diagnosticEnabled" type="checkbox" /> キー診断をオンにする</label>
+    <button id="copy-diagnostics" type="button">コピー</button>
+    <button id="clear-diagnostics" type="button">消去</button>
+    <pre id="diagnostics"></pre>
     <p id="status"></p>
     <script type="module" src="options.js"></script>
   </body>

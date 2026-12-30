@@ -15,6 +15,7 @@ export type InputMode = "hiragana" | "direct";
 export type KeyInput = {
   readonly key: string;
   readonly code?: string;
+  readonly keyCode?: number;
   readonly type: "keydown" | "keyup";
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -81,14 +82,33 @@ export class ImeSession {
     return view(true, "", commit, [], 0, false);
   }
 
+  async clickCandidate(candidateId: number): Promise<ImeView> {
+    if (this.mode.kind !== "converting") {
+      return this.snapshot(false);
+    }
+    const choice = [...this.mode.choice];
+    const size = this.mode.conversion.segments[this.mode.segment]?.candidates.length ?? 0;
+    if (candidateId < 0 || candidateId >= size) {
+      return this.snapshot(true);
+    }
+    choice[this.mode.segment] = candidateId;
+    this.mode = { ...this.mode, choice };
+    return this.commitConversion(this.mode);
+  }
+
   async handleKey(input: KeyInput): Promise<ImeView> {
     if (input.type !== "keydown") {
-      return this.snapshot(false);
+      return this.snapshot(this.shouldSwallowKeyUp(input));
     }
     if (input.ctrlKey || input.altKey) {
       return this.snapshot(false);
     }
-    const command = modeCommand(input.key, input.code);
+    const command = modeCommand(
+      input.key,
+      input.code,
+      input.keyCode,
+      this.inputMode === "direct",
+    );
     if (command) {
       return this.onModeKey(command);
     }
@@ -225,28 +245,32 @@ export class ImeSession {
     input: KeyInput,
     mode: Extract<Mode, { kind: "converting" }>,
   ): Promise<ImeView> {
-    if (input.key === " " || input.key === "Spacebar" || input.key === "ArrowDown") {
-      const choice = [...mode.choice];
-      const segment = mode.conversion.segments[mode.segment];
-      const size = segment?.candidates.length ?? 1;
-      choice[mode.segment] = ((choice[mode.segment] ?? 0) + 1) % size;
-      this.mode = { ...mode, choice };
-      return this.snapshot(true);
+    const key = normalizeKey(input);
+    if (key === " " || key === "Spacebar" || key === "Tab") {
+      return this.moveCandidate(mode, input.shiftKey && key === "Tab" ? -1 : 1);
     }
-    if (input.key === "ArrowUp") {
-      const choice = [...mode.choice];
-      const segment = mode.conversion.segments[mode.segment];
-      const size = segment?.candidates.length ?? 1;
-      choice[mode.segment] = ((choice[mode.segment] ?? 0) + size - 1) % size;
-      this.mode = { ...mode, choice };
-      return this.snapshot(true);
+    if (key === "PageDown") {
+      return this.moveCandidate(mode, this.settings.candidateWindow.pageSize);
     }
-    if (input.key === "ArrowRight") {
+    if (key === "PageUp") {
+      return this.moveCandidate(mode, -this.settings.candidateWindow.pageSize);
+    }
+    if (/^[1-9]$/.test(key)) {
+      return this.chooseVisibleCandidate(mode, Number(key) - 1);
+    }
+    const vertical = this.settings.candidateWindow.vertical;
+    if ((vertical && key === "ArrowDown") || (!vertical && key === "ArrowRight")) {
+      return this.moveCandidate(mode, 1);
+    }
+    if ((vertical && key === "ArrowUp") || (!vertical && key === "ArrowLeft")) {
+      return this.moveCandidate(mode, -1);
+    }
+    if ((vertical && key === "ArrowRight") || (!vertical && key === "ArrowDown")) {
       const segment = Math.min(mode.segment + 1, mode.conversion.segments.length - 1);
       this.mode = { ...mode, segment };
       return this.snapshot(true);
     }
-    if (input.key === "ArrowLeft") {
+    if ((vertical && key === "ArrowLeft") || (!vertical && key === "ArrowUp")) {
       const segment = Math.max(mode.segment - 1, 0);
       this.mode = { ...mode, segment };
       return this.snapshot(true);
@@ -345,6 +369,60 @@ export class ImeSession {
     return this.correction.correct(reading, conversion);
   }
 
+  private shouldSwallowKeyUp(input: KeyInput): boolean {
+    if (modeCommand(input.key, input.code, input.keyCode, this.inputMode === "direct")) {
+      return true;
+    }
+    if (this.mode.kind !== "converting") {
+      return false;
+    }
+    const key = normalizeKey(input);
+    return (
+      key === " " ||
+      key === "Spacebar" ||
+      key === "Tab" ||
+      key === "PageDown" ||
+      key === "PageUp" ||
+      key === "ArrowDown" ||
+      key === "ArrowUp" ||
+      key === "ArrowLeft" ||
+      key === "ArrowRight" ||
+      key === "Enter" ||
+      key === "Escape" ||
+      /^[1-9]$/.test(key)
+    );
+  }
+
+  private moveCandidate(
+    mode: Extract<Mode, { kind: "converting" }>,
+    delta: number,
+  ): ImeView {
+    const choice = [...mode.choice];
+    const size = mode.conversion.segments[mode.segment]?.candidates.length ?? 1;
+    const current = choice[mode.segment] ?? 0;
+    choice[mode.segment] = (current + delta + size * 8) % size;
+    this.mode = { ...mode, choice };
+    return this.snapshot(true);
+  }
+
+  private async chooseVisibleCandidate(
+    mode: Extract<Mode, { kind: "converting" }>,
+    offset: number,
+  ): Promise<ImeView> {
+    const pageSize = this.settings.candidateWindow.pageSize;
+    const current = mode.choice[mode.segment] ?? 0;
+    const pageStart = Math.floor(current / pageSize) * pageSize;
+    const index = pageStart + offset;
+    const size = mode.conversion.segments[mode.segment]?.candidates.length ?? 0;
+    if (index >= size) {
+      return this.snapshot(true);
+    }
+    const choice = [...mode.choice];
+    choice[mode.segment] = index;
+    this.mode = { ...mode, choice };
+    return this.commitConversion(this.mode);
+  }
+
   private snapshot(handled: boolean): ImeView {
     switch (this.mode.kind) {
       case "idle":
@@ -380,6 +458,37 @@ export class ImeSession {
 
 function isRomajiKey(key: string): boolean {
   return key.length === 1 && /[a-zA-Z,\.\-]/.test(key);
+}
+
+function normalizeKey(input: KeyInput): string {
+  if (input.key === "Down" || input.code === "ArrowDown") {
+    return "ArrowDown";
+  }
+  if (input.key === "Up" || input.code === "ArrowUp") {
+    return "ArrowUp";
+  }
+  if (input.key === "Left" || input.code === "ArrowLeft") {
+    return "ArrowLeft";
+  }
+  if (input.key === "Right" || input.code === "ArrowRight") {
+    return "ArrowRight";
+  }
+  if (input.code === "Space") {
+    return " ";
+  }
+  if (input.code === "Tab") {
+    return "Tab";
+  }
+  if (input.code === "PageDown" || input.code === "PageUp") {
+    return input.code;
+  }
+  if (input.code && /^Digit[1-9]$/.test(input.code)) {
+    return input.code.slice(5);
+  }
+  if (input.code && /^Numpad[1-9]$/.test(input.code)) {
+    return input.code.slice(6);
+  }
+  return input.key;
 }
 
 function view(

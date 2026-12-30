@@ -116,4 +116,71 @@ function setStatus(text: string): void {
   }
 }
 
+const diagnosticToggle = document.querySelector("#diagnosticEnabled");
+diagnosticToggle?.addEventListener("change", () => {
+  const enabled = diagnosticToggle instanceof HTMLInputElement && diagnosticToggle.checked;
+  void chrome.storage.local.set({ diagnosticEnabled: enabled });
+});
+
+document.querySelector("#copy-diagnostics")?.addEventListener("click", () => {
+  const text = document.querySelector("#diagnostics")?.textContent ?? "";
+  void navigator.clipboard.writeText(text).then(() => setStatus("診断結果をコピーしました"));
+});
+
+document.querySelector("#clear-diagnostics")?.addEventListener("click", () => {
+  void chrome.storage.local.set({ keyDiagnostics: [] }).then(() => renderDiagnostics([]));
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.keyDiagnostics) {
+    renderDiagnostics(changes.keyDiagnostics.newValue);
+  }
+});
+
+async function loadDiagnostics(): Promise<void> {
+  const stored = await chrome.storage.local.get(["diagnosticEnabled", "keyDiagnostics"]);
+  if (diagnosticToggle instanceof HTMLInputElement) {
+    diagnosticToggle.checked = stored.diagnosticEnabled === true;
+  }
+  renderDiagnostics(stored.keyDiagnostics);
+}
+
+function renderDiagnostics(value: unknown): void {
+  const target = document.querySelector("#diagnostics");
+  if (!target) {
+    return;
+  }
+  const entries = Array.isArray(value) ? value : [];
+  target.textContent = entries.map(formatDiagnostic).join("\n");
+}
+
+function formatDiagnostic(value: unknown): string {
+  if (typeof value !== "object" || value === null) {
+    return "";
+  }
+  const entry = value as {
+    type?: unknown;
+    key?: unknown;
+    code?: unknown;
+    shiftKey?: unknown;
+    ctrlKey?: unknown;
+    altKey?: unknown;
+    mode?: unknown;
+    handled?: unknown;
+  };
+  return [
+    String(entry.type ?? ""),
+    String(entry.key ?? ""),
+    String(entry.code ?? ""),
+    entry.shiftKey === true ? "Shift" : "",
+    entry.ctrlKey === true ? "Ctrl" : "",
+    entry.altKey === true ? "Alt" : "",
+    String(entry.mode ?? ""),
+    entry.handled === true ? "処理" : "素通し",
+  ]
+    .filter((part) => part.length > 0)
+    .join(" ");
+}
+
 void load();
+void loadDiagnostics();

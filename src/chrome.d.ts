@@ -52,6 +52,15 @@ type ImeApi = {
   onMenuItemActivated: {
     addListener(callback: (engineId: string, name: string) => void): void;
   };
+  onCandidateClicked: {
+    addListener(
+      callback: (engineId: string, candidateId: number, button: string) => void,
+    ): void;
+  };
+  setCursorPosition(parameters: {
+    contextID: number;
+    candidateID: number;
+  }): Promise<boolean>;
   setMenuItems(parameters: {
     engineID: string;
     items: Array<{
@@ -72,6 +81,7 @@ type ImeApi = {
         keyData: {
           key: string;
           code?: string;
+          keyCode?: number;
           type: "keydown" | "keyup";
           shiftKey?: boolean;
           ctrlKey?: boolean;
