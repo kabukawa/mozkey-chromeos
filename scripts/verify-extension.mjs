@@ -36,8 +36,8 @@ try {
   if (typeof extensionId !== "string") {
     throw new Error(`loadUnpacked failed: ${JSON.stringify(loaded)}`);
   }
-  const worker = await waitForWorker(extensionId);
-  const page = await openSocket(worker.webSocketDebuggerUrl);
+  const engine = await waitForEngine(extensionId);
+  const page = await openSocket(engine.webSocketDebuggerUrl);
   const result = await send(page, "Runtime.evaluate", {
     expression: `(async () => {
       for (let i = 0; i < 50; i++) {
@@ -79,22 +79,21 @@ async function waitForVersion() {
   throw new Error(`chrome debugger did not start\n${stderr}`);
 }
 
-async function waitForWorker(extensionId) {
+async function waitForEngine(extensionId) {
   for (let i = 0; i < 40; i++) {
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-    const worker = targets.find(
+    const engine = targets.find(
       (target) =>
-        target.type === "service_worker" &&
         typeof target.url === "string" &&
         target.url.includes(extensionId) &&
-        target.url.includes("background.js"),
+        target.url.includes("offscreen.html"),
     );
-    if (worker) {
-      return worker;
+    if (engine) {
+      return engine;
     }
     await delay(250);
   }
-  throw new Error(`extension service worker not found\n${stderr}`);
+  throw new Error(`extension engine document not found\n${stderr}`);
 }
 
 function openSocket(url) {

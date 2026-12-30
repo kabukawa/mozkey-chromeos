@@ -1,63 +1,91 @@
-import createMozkeyModule from "../wasm/mozkey_core.js";
-import { loadWasmConverter } from "../engine/wasm_converter.ts";
-import type { Converter, ProfileSnapshot, UserDictionaryEntry } from "../engine/types.ts";
+import type { Conversion, Converter, ProfileSnapshot, UserDictionaryEntry } from "../engine/types.ts";
 import { ImeSession, type ImeView } from "../session/ime.ts";
 import { defaultSettings, parseSettings, type ImeSettings } from "../session/settings.ts";
 
 const ENGINE_ID = "mozkey";
 
-let converter: Converter | null = null;
-let session: ImeSession | null = null;
+class RemoteConverter implements Converter {
+  private restored = false;
+
+  async ready(): Promise<void> {
+    await this.call({ mozkey: "engine", op: "ready" });
+    if (this.restored) {
+      return;
+    }
+    const stored = await chrome.storage.local.get(["profile", "userDictionary"]);
+    const profile = parseProfile(stored.profile);
+    if (profile) {
+      await this.call({ mozkey: "engine", op: "importProfile", profile });
+    }
+    const entries = parseDictionary(stored.userDictionary);
+    if (entries.length > 0) {
+      await this.replaceUserDictionary(entries);
+    }
+    this.restored = true;
+  }
+
+  async convert(reading: string): Promise<Conversion> {
+    const result = await this.call({ mozkey: "engine", op: "convert", reading });
+    return result as Conversion;
+  }
+
+  async commit(reading: string, choices: readonly number[]): Promise<void> {
+    const profile = await this.call({ mozkey: "engine", op: "commit", reading, choices });
+    await chrome.storage.local.set({ profile });
+  }
+
+  async replaceUserDictionary(entries: readonly UserDictionaryEntry[]): Promise<void> {
+    const profile = await this.call({
+      mozkey: "engine",
+      op: "replaceUserDictionary",
+      entries,
+    });
+    await chrome.storage.local.set({ profile });
+  }
+
+  async exportProfile(): Promise<ProfileSnapshot> {
+    return (await this.call({ mozkey: "engine", op: "exportProfile" })) as ProfileSnapshot;
+  }
+
+  importProfile(): void {}
+
+  private async call(message: Record<string, unknown>): Promise<unknown> {
+    let lastError = "engine did not answer";
+    for (let attempt = 0; attempt < 40; attempt++) {
+      try {
+        const result = await chrome.runtime.sendMessage(message);
+        if (result && typeof result === "object" && "error" in result) {
+          throw new Error(String((result as { error: unknown }).error));
+        }
+        if (result !== undefined) {
+          return result;
+        }
+        lastError = "engine did not answer";
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(lastError);
+  }
+}
+
+const converter = new RemoteConverter();
+let session = new ImeSession(converter, defaultSettings);
 let settings: ImeSettings = defaultSettings;
 let contextId: number | null = null;
-let ready: Promise<void> | null = null;
 let liveTimer: ReturnType<typeof setTimeout> | null = null;
+let keyChain: Promise<void> = Promise.resolve();
 
-function ensureReady(): Promise<void> {
-  if (!ready) {
-    ready = boot().catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    (globalThis as { mozkeyEngineError?: string }).mozkeyEngineError = message;
-    throw error;
-  });
-  }
-  return ready;
-}
-
-async function boot(): Promise<void> {
-  const stored = await chrome.storage.local.get([
-    "settings",
-    "profile",
-    "userDictionary",
-  ]);
+void chrome.storage.local.get("settings").then((stored) => {
   settings = parseSettings(stored.settings);
-  const wasmBinary = await fetch(chrome.runtime.getURL("wasm/mozkey_core.wasm")).then(
-    (response) => response.arrayBuffer(),
-  );
-  const dictionaryBuffer = await fetch(chrome.runtime.getURL("wasm/mozc.data")).then(
-    (response) => response.arrayBuffer(),
-  );
-  const dictionary = new Uint8Array(dictionaryBuffer);
-  const profile = parseProfile(stored.profile);
-  converter = await loadWasmConverter({
-    createModule: createMozkeyModule,
-    wasmBinary,
-    dictionary,
-    profile,
-  });
-  (globalThis as { mozkeyEngineReady?: boolean }).mozkeyEngineReady = true;
-  const entries = parseDictionary(stored.userDictionary);
-  if (entries.length > 0) {
-    converter.replaceUserDictionary(entries);
-  }
-  session = new ImeSession(converter, settings);
-}
+  session.setSettings(settings);
+});
+void ensureEngine();
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureReady();
+  void ensureEngine();
 });
-
-void ensureReady();
 
 const ime = chrome.input == null ? undefined : chrome.input.ime;
 if (ime) {
@@ -65,46 +93,51 @@ if (ime) {
     if (engineId !== ENGINE_ID) {
       return;
     }
-    void ensureReady().then(() => applyCandidateWindow());
+    void ensureEngine().then(() => applyCandidateWindow());
   });
 
   ime.onFocus.addListener((context) => {
     contextId = context.contextID;
+    void ensureEngine();
   });
 
   ime.onBlur.addListener(() => {
     contextId = null;
-    session?.reset();
+    session.reset();
   });
 
   ime.onReset.addListener(() => {
-    session?.reset();
+    session.reset();
     if (contextId !== null) {
       void ime.clearComposition({ contextID: contextId });
     }
   });
 
-  ime.onKeyEvent.addListener((engineId, keyData) => {
+  ime.onKeyEvent.addListener((engineId, keyData, requestId) => {
     if (engineId !== ENGINE_ID || contextId === null) {
       return false;
     }
-    if (!session) {
-      void ensureReady();
-      return false;
-    }
-    const view = session.handleKey({
-      key: keyData.key,
-      type: keyData.type,
-      shiftKey: keyData.shiftKey,
-      ctrlKey: keyData.ctrlKey,
-      altKey: keyData.altKey,
-    });
-    if (!view.handled) {
-      return false;
-    }
-    void render(view);
-    scheduleLiveConversion();
-    return true;
+    keyChain = keyChain
+      .then(async () => {
+        const view = await session.handleKey({
+          key: keyData.key,
+          type: keyData.type,
+          shiftKey: keyData.shiftKey,
+          ctrlKey: keyData.ctrlKey,
+          altKey: keyData.altKey,
+        });
+        if (!view.handled) {
+          ime.keyEventHandled(requestId, false);
+          return;
+        }
+        await render(view);
+        scheduleLiveConversion();
+        ime.keyEventHandled(requestId, true);
+      })
+      .catch(() => {
+        ime.keyEventHandled(requestId, false);
+      });
+    return undefined;
   });
 }
 
@@ -114,12 +147,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (changes.settings) {
     settings = parseSettings(changes.settings.newValue);
-    session?.setSettings(settings);
+    session.setSettings(settings);
     void applyCandidateWindow();
   }
-  if (changes.userDictionary && converter) {
-    converter.replaceUserDictionary(parseDictionary(changes.userDictionary.newValue));
-    void persistProfile();
+  if (changes.userDictionary) {
+    void converter.replaceUserDictionary(parseDictionary(changes.userDictionary.newValue));
   }
 });
 
@@ -128,17 +160,15 @@ function scheduleLiveConversion(): void {
     clearTimeout(liveTimer);
     liveTimer = null;
   }
-  if (!settings.liveConversion || !session) {
+  if (!settings.liveConversion) {
     return;
   }
   liveTimer = setTimeout(() => {
-    if (!session) {
-      return;
-    }
-    const view = session.applyLiveConversion();
-    if (view.handled) {
-      void render(view);
-    }
+    void session.applyLiveConversion().then((view) => {
+      if (view.handled) {
+        void render(view);
+      }
+    });
   }, settings.liveDelayMs);
 }
 
@@ -148,7 +178,6 @@ async function render(view: ImeView): Promise<void> {
   }
   if (view.commit !== null) {
     await ime.commitText({ contextID: contextId, text: view.commit });
-    await persistProfile();
   }
   if (view.composition.length === 0) {
     await ime.clearComposition({ contextID: contextId });
@@ -202,11 +231,18 @@ async function applyCandidateWindow(): Promise<void> {
   });
 }
 
-async function persistProfile(): Promise<void> {
-  if (!converter) {
-    return;
+async function ensureEngine(): Promise<void> {
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"],
+  });
+  if (contexts.length === 0) {
+    await chrome.offscreen.createDocument({
+      url: "extension/offscreen.html",
+      reasons: ["WORKERS"],
+      justification: "Keep the conversion engine loaded after the service worker stops.",
+    });
   }
-  await chrome.storage.local.set({ profile: converter.exportProfile() });
+  await converter.ready();
 }
 
 function parseProfile(value: unknown): ProfileSnapshot | undefined {

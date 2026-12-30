@@ -27,10 +27,10 @@ class FakeConverter implements Converter {
   importProfile(): void {}
 }
 
-function typeKeys(session: ImeSession, keys: string): string[] {
+async function typeKeys(session: ImeSession, keys: string): Promise<string[]> {
   const commits: string[] = [];
   for (const key of keys) {
-    const view = session.handleKey({ key, type: "keydown" });
+    const view = await session.handleKey({ key, type: "keydown" });
     if (view.commit) {
       commits.push(view.commit);
     }
@@ -46,36 +46,36 @@ test("romaji becomes kana", () => {
   assert.equal(flushRomaji(state).kana, "わたし");
 });
 
-test("space converts and enter commits the candidate", () => {
+test("space converts and enter commits the candidate", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,
     liveConversion: false,
   });
-  typeKeys(session, "watashihanihongowohanasu");
-  const converted = session.handleKey({ key: " ", type: "keydown" });
+  await typeKeys(session, "watashihanihongowohanasu");
+  const converted = await session.handleKey({ key: " ", type: "keydown" });
   assert.equal(converted.composition, "私は日本語を話す");
-  const committed = session.handleKey({ key: "Enter", type: "keydown" });
+  const committed = await session.handleKey({ key: "Enter", type: "keydown" });
   assert.equal(committed.commit, "私は日本語を話す");
 });
 
-test("punctuation commit confirms the composition", () => {
+test("punctuation commit confirms the composition", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,
     liveConversion: false,
     punctuationCommit: true,
   });
-  typeKeys(session, "tesuto");
-  const view = session.handleKey({ key: ".", type: "keydown" });
+  await typeKeys(session, "tesuto");
+  const view = await session.handleKey({ key: ".", type: "keydown" });
   assert.equal(view.commit, "てすと。");
 });
 
-test("live conversion replaces the composition after the delay hook", () => {
+test("live conversion replaces the composition after the delay hook", async () => {
   const session = new ImeSession(new FakeConverter(), {
     ...defaultSettings,
     liveConversion: true,
     liveMinChars: 2,
   });
-  typeKeys(session, "watashihanihongowohanasu");
-  const live = session.applyLiveConversion();
+  await typeKeys(session, "watashihanihongowohanasu");
+  const live = await session.applyLiveConversion();
   assert.equal(live.composition, "私は日本語を話す");
 });

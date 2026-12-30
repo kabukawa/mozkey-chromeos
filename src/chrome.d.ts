@@ -1,7 +1,27 @@
 declare namespace chrome {
   namespace runtime {
     function getURL(path: string): string;
+    function sendMessage(message: unknown): Promise<unknown>;
+    function getContexts(filter: {
+      contextTypes: string[];
+    }): Promise<Array<{ contextType: string }>>;
     const onInstalled: { addListener(callback: () => void): void };
+    const onMessage: {
+      addListener(
+        callback: (
+          message: unknown,
+          sender: unknown,
+          reply: (response: unknown) => void,
+        ) => boolean | void,
+      ): void;
+    };
+  }
+  namespace offscreen {
+    function createDocument(parameters: {
+      url: string;
+      reasons: string[];
+      justification: string;
+    }): Promise<void>;
   }
   namespace storage {
     const local: {
@@ -40,9 +60,11 @@ type ImeApi = {
           ctrlKey?: boolean;
           altKey?: boolean;
         },
-      ) => boolean,
+        requestId: string,
+      ) => boolean | undefined,
     ): void;
   };
+  keyEventHandled(requestId: string, handled: boolean): void;
   commitText(parameters: { contextID: number; text: string }): Promise<boolean>;
   clearComposition(parameters: { contextID: number }): Promise<boolean>;
   setComposition(parameters: {

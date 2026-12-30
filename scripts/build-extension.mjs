@@ -29,6 +29,7 @@ if (tsc.status !== 0) {
 cpSync(join(root, "src", "extension", "manifest.json"), join(dist, "manifest.json"));
 cpSync(join(root, "src", "extension", "options.html"), join(dist, "extension", "options.html"));
 cpSync(join(root, "src", "extension", "options.css"), join(dist, "extension", "options.css"));
+cpSync(join(root, "src", "extension", "offscreen.html"), join(dist, "extension", "offscreen.html"));
 mkdirSync(join(dist, "wasm"), { recursive: true });
 for (const name of ["mozkey_core.js", "mozkey_core.wasm", "mozc.data"]) {
   cpSync(join(wasm, name), join(dist, "wasm", name));
