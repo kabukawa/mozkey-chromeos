@@ -20,6 +20,8 @@
       <label>単打確定の文字 <input id="punctuationChars" type="text" /></label>
       <label><input id="vertical" type="checkbox" /> 候補を縦に表示</label>
       <label>ページ内候補数 <input id="pageSize" type="number" min="1" max="9" /></label>
+      <label><input id="aiEnabled" type="checkbox" /> AI 補正（試作）</label>
+      <label>AI の待ち時間の目安 (ms) <input id="aiTimeoutMs" type="number" min="50" max="5000" /></label>
       <button type="submit">保存</button>
     </form>
     <h2>ユーザー辞書</h2>
@@ -37,6 +39,9 @@
     <button id="copy-diagnostics" type="button">コピー</button>
     <button id="clear-diagnostics" type="button">消去</button>
     <pre id="diagnostics"></pre>
+    <h2>AI 補正の計測</h2>
+    <p>入力した文字は記録しません。モデルの読み込み時間、直前の補正時間、この起動中の中央値と p95 だけを表示します。</p>
+    <p id="ai-stats">計測を読み込んでいます</p>
     <p id="status"></p>
     <script type="module" src="options.js"></script>
   </body>

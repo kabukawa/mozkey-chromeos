@@ -32,14 +32,19 @@ jobs:
         run: |
           source "$HOME/emsdk/emsdk_env.sh"
           bash wasm/scripts/build.sh
+          bash wasm/scripts/build-nagamochi.sh
           npm install
+          node scripts/fetch-nagamochi.mjs
           npm run build
           npm test
           CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-extension.mjs
           GITHUB_TOKEN=${{ github.token }} CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-offscreen.mjs
+          CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-ai.mjs
           cp LICENSE THIRD_PARTY_NOTICES.md dist/
           (cd dist && zip -r "../mozkey-chromeos-${GITHUB_REF_NAME}.zip" .)
       - name: Attach zip to release
         uses: softprops/action-gh-release@v2
         with:
           files: mozkey-chromeos-${{ github.ref_name }}.zip
+          prerelease: ${{ contains(github.ref_name, 'proto') }}
+          make_latest: ${{ !contains(github.ref_name, 'proto') }}

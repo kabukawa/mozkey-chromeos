@@ -11,6 +11,8 @@ export type ImeSettings = {
   readonly punctuationCommit: boolean;
   readonly punctuationChars: string;
   readonly candidateWindow: CandidateWindowSettings;
+  readonly aiEnabled: boolean;
+  readonly aiTimeoutMs: number;
 };
 
 export const defaultSettings: ImeSettings = {
@@ -24,6 +26,8 @@ export const defaultSettings: ImeSettings = {
     pageSize: 9,
     cursorVisible: true,
   },
+  aiEnabled: true,
+  aiTimeoutMs: 400,
 };
 
 export function parseSettings(value: unknown): ImeSettings {
@@ -67,6 +71,8 @@ export function parseSettings(value: unknown): ImeSettings {
           ? windowRecord.cursorVisible
           : defaultSettings.candidateWindow.cursorVisible,
     },
+    aiEnabled: typeof record.aiEnabled === "boolean" ? record.aiEnabled : defaultSettings.aiEnabled,
+    aiTimeoutMs: clampInt(record.aiTimeoutMs, 50, 5000, defaultSettings.aiTimeoutMs),
   };
 }
 

@@ -39,6 +39,7 @@ const candidateView: ImeView = {
   candidates: ["私は日本語を話す", "わたしはにほんごをはなす"],
   candidateIndex: 0,
   showCandidates: true,
+  candidateNotes: [],
 };
 
 function pendingTimer(): {
