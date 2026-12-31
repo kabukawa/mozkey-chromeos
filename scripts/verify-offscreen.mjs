@@ -389,7 +389,7 @@ async function downloadPreviousRelease() {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   }
   const response = await fetch(
-    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/tags/v0.1.4",
+    "https://api.github.com/repos/kabukawa/mozkey-chromeos/releases/tags/v0.1.5",
     { headers },
   );
   if (!response.ok) {

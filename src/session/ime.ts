@@ -29,6 +29,7 @@ export type ImeView = {
   readonly candidates: readonly string[];
   readonly candidateIndex: number;
   readonly showCandidates: boolean;
+  readonly candidateNotes: readonly string[];
 };
 
 type Mode =
@@ -40,6 +41,7 @@ type Mode =
       readonly conversion: Conversion;
       readonly segment: number;
       readonly choice: readonly number[];
+      readonly aiText: string | null;
     };
 
 export class ImeSession {
@@ -338,7 +340,33 @@ export class ImeSession {
       conversion,
       segment: 0,
       choice: conversion.segments.map(() => 0),
+      aiText: null,
     };
+    return this.snapshot(true);
+  }
+
+  convertingReading(): string | null {
+    return this.mode.kind === "converting" ? this.mode.reading : null;
+  }
+
+  applyAiCandidate(reading: string, text: string): ImeView | null {
+    if (this.mode.kind !== "converting" || this.mode.reading !== reading || this.mode.aiText !== null) {
+      return null;
+    }
+    const cleaned = text.trim();
+    const mozcFirst = this.mode.conversion.segments
+      .map((segment) => segment.candidates[0]?.value ?? "")
+      .join("");
+    if (cleaned.length === 0 || cleaned === mozcFirst) {
+      return null;
+    }
+    const choice = [...this.mode.choice];
+    if (this.mode.segment === 0 && (choice[0] ?? 0) === 0) {
+      choice[0] = 0;
+    } else if (this.mode.segment === 0) {
+      choice[0] = (choice[0] ?? 0) + 1;
+    }
+    this.mode = { ...this.mode, aiText: cleaned, choice };
     return this.snapshot(true);
   }
 
@@ -357,10 +385,23 @@ export class ImeSession {
   }
 
   private async commitConversion(mode: Extract<Mode, { kind: "converting" }>): Promise<ImeView> {
-    const text = mode.conversion.segments
-      .map((segment, index) => segment.candidates[mode.choice[index] ?? 0]?.value ?? "")
-      .join("");
-    await this.converter.commit(mode.reading, mode.choice);
+    const aiSelected = mode.aiText !== null && mode.segment === 0 && (mode.choice[0] ?? 0) === 0;
+    const text = aiSelected
+      ? mode.aiText ?? ""
+      : mode.conversion.segments
+          .map((segment, index) => {
+            const choice = mode.choice[index] ?? 0;
+            const adjusted = mode.aiText !== null && index === 0 ? Math.max(0, choice - 1) : choice;
+            return segment.candidates[adjusted]?.value ?? "";
+          })
+          .join("");
+    if (!aiSelected) {
+      const choices = mode.conversion.segments.map((_, index) => {
+        const choice = mode.choice[index] ?? 0;
+        return mode.aiText !== null && index === 0 ? Math.max(0, choice - 1) : choice;
+      });
+      await this.converter.commit(mode.reading, choices);
+    }
     this.mode = { kind: "idle" };
     return view(true, "", text, [], 0, false);
   }
@@ -395,12 +436,30 @@ export class ImeSession {
     );
   }
 
+  private candidateCount(mode: Extract<Mode, { kind: "converting" }>): number {
+    const size = mode.conversion.segments[mode.segment]?.candidates.length ?? 0;
+    return mode.aiText !== null && mode.segment === 0 ? size + 1 : size;
+  }
+
+  private compositionText(mode: Extract<Mode, { kind: "converting" }>): string {
+    if (mode.aiText !== null && mode.segment === 0 && (mode.choice[0] ?? 0) === 0) {
+      return mode.aiText;
+    }
+    return mode.conversion.segments
+      .map((segment, index) => {
+        const choice = mode.choice[index] ?? 0;
+        const adjusted = mode.aiText !== null && index === 0 ? Math.max(0, choice - 1) : choice;
+        return segment.candidates[adjusted]?.value ?? "";
+      })
+      .join("");
+  }
+
   private moveCandidate(
     mode: Extract<Mode, { kind: "converting" }>,
     delta: number,
   ): ImeView {
     const choice = [...mode.choice];
-    const size = mode.conversion.segments[mode.segment]?.candidates.length ?? 1;
+    const size = this.candidateCount(mode);
     const current = choice[mode.segment] ?? 0;
     choice[mode.segment] = (current + delta + size * 8) % size;
     this.mode = { ...mode, choice };
@@ -415,7 +474,7 @@ export class ImeSession {
     const current = mode.choice[mode.segment] ?? 0;
     const pageStart = Math.floor(current / pageSize) * pageSize;
     const index = pageStart + offset;
-    const size = mode.conversion.segments[mode.segment]?.candidates.length ?? 0;
+    const size = this.candidateCount(mode);
     if (index >= size) {
       return this.snapshot(true);
     }
@@ -434,20 +493,21 @@ export class ImeSession {
         return view(handled, composition, null, [], 0, false);
       }
       case "converting": {
-        const composition = this.mode.conversion.segments
-          .map((segment, index) => segment.candidates[this.mode.kind === "converting" ? this.mode.choice[index] ?? 0 : 0]?.value ?? "")
-          .join("");
-        const candidates =
+        const segmentCandidates =
           this.mode.conversion.segments[this.mode.segment]?.candidates.map(
             (candidate) => candidate.value,
           ) ?? [];
+        const showAi = this.mode.aiText !== null && this.mode.segment === 0;
+        const candidates = showAi ? [this.mode.aiText ?? "", ...segmentCandidates] : segmentCandidates;
+        const notes = candidates.map((_, index) => (showAi && index === 0 ? "AI" : ""));
         return view(
           handled,
-          composition,
+          this.compositionText(this.mode),
           null,
           candidates,
           this.mode.choice[this.mode.segment] ?? 0,
           true,
+          notes,
         );
       }
       default: {
@@ -507,6 +567,7 @@ function view(
   candidates: readonly string[],
   candidateIndex: number,
   showCandidates: boolean,
+  candidateNotes: readonly string[] = [],
 ): ImeView {
-  return { handled, composition, commit, candidates, candidateIndex, showCandidates };
+  return { handled, composition, commit, candidates, candidateIndex, showCandidates, candidateNotes };
 }

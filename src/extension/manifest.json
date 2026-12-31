@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Mozkey for ChromeOS Flex",
-  "version": "0.1.5",
-  "description": "Unofficial Japanese IME for ChromeOS Flex. Mozkey/Mozc converter runs locally as WebAssembly.",
+  "version": "0.2.0.1",
+  "description": "Prototype Japanese IME for ChromeOS Flex with local nagamochi correction. Not the stable release.",
   "permissions": ["input", "storage", "offscreen"],
   "background": {
     "service_worker": "extension/background.js",

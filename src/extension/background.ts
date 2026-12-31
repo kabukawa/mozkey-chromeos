@@ -112,6 +112,7 @@ const surface = new ImeSurface({
           candidate,
           id: index,
           label: String((index % settings.candidateWindow.pageSize) + 1),
+          annotation: view.candidateNotes[index] || undefined,
         })),
       }),
     );
@@ -287,6 +288,9 @@ if (ime) {
           return;
         }
         await render(view);
+        if (view.showCandidates && settings.aiEnabled && view.candidateNotes[0] !== "AI") {
+          void requestAiCandidate();
+        }
         await updateModeMenu();
         if (session.currentInputMode() !== modeBefore) {
           await surface.dismiss();
@@ -333,6 +337,49 @@ async function render(view: ImeView): Promise<void> {
   await surface.render(view, surface.currentGeneration());
 }
 
+let aiInFlight = false;
+
+async function requestAiCandidate(): Promise<void> {
+  if (aiInFlight) {
+    return;
+  }
+  aiInFlight = true;
+  try {
+    await requestAiCandidateNow();
+  } finally {
+    aiInFlight = false;
+  }
+}
+
+async function requestAiCandidateNow(): Promise<void> {
+  const reading = session.convertingReading();
+  const contextId = surface.currentContext();
+  const generation = surface.currentGeneration();
+  if (!reading || contextId === null) {
+    return;
+  }
+  try {
+    await ensureOffscreenDocument();
+    const result = (await chrome.runtime.sendMessage({
+      mozkey: "ai",
+      op: "convert",
+      reading,
+    })) as { text?: string; error?: string };
+    if (result?.error || typeof result?.text !== "string") {
+      return;
+    }
+    if (surface.currentContext() !== contextId || surface.currentGeneration() !== generation) {
+      return;
+    }
+    const view = session.applyAiCandidate(reading, result.text);
+    if (view && surface.currentGeneration() === generation) {
+      await surface.render(view, generation);
+    }
+  } catch {
+    return;
+  }
+}
+
 chrome.commands.onCommand.addListener((command) => {
   if (command !== "toggle-input-mode") {
     return;
@@ -346,6 +393,13 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
       .then(() => toggleInputMode())
       .then(() => reply({ ok: true, mode: session.currentInputMode() }))
       .catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (isAiStatsRequest(message)) {
+    void ensureOffscreenDocument()
+      .then(() => chrome.runtime.sendMessage({ mozkey: "ai", op: "stats" }))
+      .then((stats) => reply(stats))
+      .catch((cause: unknown) => reply({ error: cause instanceof Error ? cause.message : String(cause) }));
     return true;
   }
   if (isRefreshRequest(message)) {
@@ -444,6 +498,7 @@ function ensureEngine(): Promise<void> {
 async function startEngine(): Promise<void> {
   await ensureOffscreenDocument();
   await converter.ready();
+  void chrome.runtime.sendMessage({ mozkey: "ai", op: "load" }).catch(() => undefined);
 }
 
 async function ensureOffscreenDocument(): Promise<void> {
@@ -531,6 +586,13 @@ async function appendDiagnostic(entry: Record<string, unknown>): Promise<void> {
 
 function engineIsActive(): boolean {
   return activeEngineId !== null && isMozkeyEngine(activeEngineId);
+}
+
+function isAiStatsRequest(message: unknown): message is { mozkey: "ai-stats" } {
+  if (typeof message !== "object" || message === null) {
+    return false;
+  }
+  return (message as { mozkey?: unknown }).mozkey === "ai-stats";
 }
 
 function isRefreshRequest(message: unknown): message is { mozkey: "refresh-ime-ui" } {

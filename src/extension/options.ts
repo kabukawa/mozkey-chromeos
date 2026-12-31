@@ -13,6 +13,8 @@ async function load(): Promise<void> {
   setValue("punctuationChars", settings.punctuationChars);
   setChecked("vertical", settings.candidateWindow.vertical);
   setValue("pageSize", String(settings.candidateWindow.pageSize));
+  setChecked("aiEnabled", settings.aiEnabled);
+  setValue("aiTimeoutMs", String(settings.aiTimeoutMs));
   renderDictionary(parseDictionary(stored.userDictionary));
 }
 
@@ -29,6 +31,8 @@ document.querySelector("#settings")?.addEventListener("submit", (event) => {
       pageSize: Number(valueOf("pageSize")),
       cursorVisible: true,
     },
+    aiEnabled: isChecked("aiEnabled"),
+    aiTimeoutMs: Number(valueOf("aiTimeoutMs")),
   });
   void chrome.storage.local.set({ settings }).then(() => {
     setStatus("設定を保存しました");
@@ -215,6 +219,41 @@ async function loadShortcut(): Promise<void> {
   target.textContent = shortcut.length > 0 ? `現在のショートカット: ${shortcut}` : "ショートカットは未設定です";
 }
 
+async function loadAiStats(): Promise<void> {
+  const target = document.querySelector("#ai-stats");
+  if (!target) {
+    return;
+  }
+  try {
+    const stats = (await chrome.runtime.sendMessage({ mozkey: "ai-stats" })) as {
+      loadMs?: number | null;
+      lastMs?: number | null;
+      medianMs?: number | null;
+      p95Ms?: number | null;
+      count?: number;
+      error?: string | null;
+    };
+    if (stats?.error) {
+      target.textContent = `AI を読み込めませんでした: ${stats.error}`;
+      return;
+    }
+    target.textContent = [
+      `読み込み ${formatMs(stats?.loadMs)}`,
+      `直前 ${formatMs(stats?.lastMs)}`,
+      `中央値 ${formatMs(stats?.medianMs)}`,
+      `p95 ${formatMs(stats?.p95Ms)}`,
+      `回数 ${stats?.count ?? 0}`,
+    ].join(" / ");
+  } catch (cause) {
+    target.textContent = cause instanceof Error ? cause.message : "計測を読めませんでした";
+  }
+}
+
+function formatMs(value: number | null | undefined): string {
+  return typeof value === "number" ? `${value} ms` : "未計測";
+}
+
 void load();
 void loadDiagnostics();
 void loadShortcut();
+void loadAiStats();

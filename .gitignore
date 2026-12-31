@@ -2,6 +2,7 @@ node_modules/
 dist/
 third_party/
 wasm/.build/
+wasm/.build-nagamochi/
 wasm/dist/
 *.zip
 .audit/

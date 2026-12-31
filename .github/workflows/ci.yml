@@ -34,10 +34,13 @@ jobs:
         run: |
           source "$HOME/emsdk/emsdk_env.sh"
           bash wasm/scripts/build.sh
+          bash wasm/scripts/build-nagamochi.sh
       - name: Build and test
         run: |
           npm install
+          node scripts/fetch-nagamochi.mjs
           npm run build
           npm test
           CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-extension.mjs
           GITHUB_TOKEN=${{ github.token }} CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-offscreen.mjs
+          CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium) node scripts/verify-ai.mjs

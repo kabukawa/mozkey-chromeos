@@ -67,6 +67,20 @@ A large portion of the dictionary entries originate from ICOT Free Software. ICO
 
 Okinawa dictionary data is public domain.
 
+## nagamochi
+
+The prototype bundles `nagamochi-v1-stage2` Q5_K_M from [Miwa-Keita/nagamochi-v1-stage2-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf) revision `f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4`.
+
+- Model weights: Apache License 2.0
+- Tokenizer embedded in the GGUF: CC BY-SA 4.0, derived from [ku-nlp/gpt2-small-japanese-char](https://huggingface.co/ku-nlp/gpt2-small-japanese-char/tree/f1623eb5e26cee239d8fc5a661c48482811b3dbb)
+- SHA-256: `bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c`
+
+The full license text is the `LICENSE` file published with that model.
+
+## llama.cpp
+
+Inference uses [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) commit `43f93ee8f1614e5d9b8af3ffa3be8af5c21d8100`, compiled to WebAssembly. llama.cpp is MIT licensed.
+
 ## Other libraries linked into the WebAssembly module
 
 The Emscripten build links Mozkey's Bazel dependencies, including Abseil, Protocol Buffers, and zlib. Their licenses are the licenses published by those projects. This notice does not replace them.

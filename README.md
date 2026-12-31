@@ -14,11 +14,11 @@ ChromeOS Flex で、Linux 環境（Crostini）を使わずに日本語を入力�
 - ユーザー辞書の追加と削除
 - 候補ウィンドウの縦横と、1ページの候補数
 
-AI 補正（Zenz / nagamochi）は入っていません。
+この試作版は、Space で変換したときだけ端末内の nagamochi が補正候補を先頭に足します。安定版は v0.1.5 です。
 
 ## ChromeOS Flex への入れ方
 
-1. [Releases](https://github.com/kabukawa/mozkey-chromeos/releases) から `mozkey-chromeos-v0.1.5.zip` をダウンロードする
+1. [Releases](https://github.com/kabukawa/mozkey-chromeos/releases) から試作の `mozkey-chromeos-v0.2.0-ai-proto.1.zip` をダウンロードする。安定版を使う場合は `mozkey-chromeos-v0.1.5.zip` を使う
 2. zip を展開する
 3. Chrome で `chrome://extensions` を開く
 4. デベロッパーモードをオンにする
@@ -104,6 +104,16 @@ Mozkey が受け取る想定の値は次のとおりです。実際に届く値�
 - Ctrl+Space と Ctrl+Shift+Space は ChromeOS の入力方法切り替えです。英語キーボードなど、Mozkey 以外の入力方法を残していると、Ctrl+Space の戻り先や Ctrl+Shift+Space の順番にそれが入ります。
 - 漢字キー、変換、無変換は ChromeOS が先に処理します。標準の日本語入力と日本語キーボードを外しても、Mozkey の `onKeyEvent` には届きません。
 - 入力方法メニューと Ctrl+Shift+Y は補助です。Ctrl+Space で選んだ入力方法の名前と、メニューで選んだモードが食い違うことがあります。次にその入力方法へ切り替えると、「Mozkey ひらがな」はひらがな、「Mozkey 直接入力」は直接入力に戻ります。
+
+## AI 補正の試作
+
+v0.2.0-ai-proto.1 は試作です。安定版の v0.1.5 とは別の zip です。同じフォルダへ上書きすると、v0.1.5 のユーザー辞書と学習を引き継ぎます。並べて試す場合は、別のフォルダに展開して読み込みます。拡張機能の ID が変わるので、辞書は引き継がれません。
+
+Space で変換すると、Mozc の候補を先に出します。nagamochi の結果が届き、Mozc の先頭候補と違うときは、先頭に `AI` 付きで入ります。ライブ変換では AI を使いません。モデルの読み込み中や、設定した待ち時間より遅いときも、入力は止まりません。届いた結果は、まだ同じ変換を表示しているときだけ差し込みます。
+
+設定画面の「AI 補正」は、この試作では最初からオンです。待ち時間の目安は初期値 400 ms です。計測欄には、モデルの読み込み時間、直前の補正時間、この起動中の中央値と p95 を出します。入力した文字は残しません。
+
+モデルは zip に同梱しています。初回の変換前に端末内で読み込むので、利用中にモデルを取りに行きません。モデルは約 76 MB、zip は約 87 MB です。重みは Apache License 2.0、GGUF 内のトークナイザーは CC BY-SA 4.0 です。表記は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) です。
 
 ## ライセンス
 

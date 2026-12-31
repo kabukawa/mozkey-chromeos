@@ -1,6 +1,7 @@
 import createMozkeyModule from "../wasm/mozkey_core.js";
 import { loadWasmConverter } from "../engine/wasm_converter.ts";
 import type { Converter, ProfileSnapshot, UserDictionaryEntry } from "../engine/types.ts";
+import { aiStats, convertReading, ensureAi } from "./ai_runtime.ts";
 
 type EngineRequest =
   | { readonly mozkey: "engine"; readonly op: "ready" }
@@ -54,6 +55,12 @@ async function boot(): Promise<void> {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  if (isAiRequest(message)) {
+    void handleAi(message).then(reply, (cause: unknown) => {
+      reply({ error: cause instanceof Error ? cause.message : String(cause) });
+    });
+    return true;
+  }
   if (!isEngineRequest(message)) {
     return;
   }
@@ -96,6 +103,37 @@ async function handle(message: EngineRequest): Promise<unknown> {
 }
 
 void ensureReady();
+
+type AiRequest =
+  | { readonly mozkey: "ai"; readonly op: "load" }
+  | { readonly mozkey: "ai"; readonly op: "convert"; readonly reading: string }
+  | { readonly mozkey: "ai"; readonly op: "stats" };
+
+async function handleAi(message: AiRequest): Promise<unknown> {
+  switch (message.op) {
+    case "load":
+      await ensureAi();
+      return aiStats();
+    case "convert":
+      return convertReading(message.reading);
+    case "stats":
+      return aiStats();
+    default: {
+      const exhaustive: never = message;
+      return exhaustive;
+    }
+  }
+}
+
+function isAiRequest(value: unknown): value is AiRequest {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "mozkey" in value &&
+    (value as { mozkey?: unknown }).mozkey === "ai" &&
+    "op" in value
+  );
+}
 
 function isEngineRequest(value: unknown): value is EngineRequest {
   return (
